@@ -40,6 +40,10 @@ def inventory(root):
         else:
             directory = package_paths.get(name, root / "ios" / "Pods" / name)
             licenses[f"ios/{name}@{version}"] = fingerprints(directory)
+    extra = root / "licenses" / "upstream" / "LICENSE.Archive-extra.md"
+    digest = hashlib.sha256(extra.read_bytes()).hexdigest()
+    if digest != licenses[f"dart/archive@{versions['archive']}"]["LICENSE-other.md"]:
+        raise ValueError("The published archive supplement must match the reviewed package.")
     return licenses
 
 

@@ -42,6 +42,7 @@ flutter:
     - licenses/upstream/LICENSE.PiliPlus
     - licenses/fonts/HarmonyOS_Sans_SC_LICENSE.txt
     - licenses/upstream/LICENSE.OrderedSet
+    - licenses/upstream/LICENSE.Archive-extra.md
   fonts:
     - family: HarmonyOS Sans SC
       fonts:

@@ -8,3 +8,4 @@
 - OrderedSet 6.0.3 由 iOS WebView 插件引入，保留 [CocoaPods 发行包的原许可证文本](upstream/LICENSE.OrderedSet)。应用的开源许可证页同时提供该声明。
 - 原 XMPlus 声明提及 Windows 运行器、libmpv 和 FFmpeg。此 iOS 软件包使用 AVFoundation 播放音频，原声明作为来源记录保留。
 - XMGO 图标和启动图为项目制作的声波图形。首页灯塔封面为项目生成的美术资源。
+- Dart archive 4.6.0 的衍生代码包含额外版权条件，随源码、应用开源许可证页和 IPA 提供 [上游补充声明](upstream/LICENSE.Archive-extra.md)。

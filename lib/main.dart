@@ -22,6 +22,7 @@ void main() {
       'PiliPlus': 'licenses/upstream/LICENSE.PiliPlus',
       'HarmonyOS Sans': 'licenses/fonts/HarmonyOS_Sans_SC_LICENSE.txt',
       'OrderedSet': 'licenses/upstream/LICENSE.OrderedSet',
+      'Archive · 上游声明': 'licenses/upstream/LICENSE.Archive-extra.md',
     }.entries) {
       yield LicenseEntryWithLineBreaks([
         entry.key,
