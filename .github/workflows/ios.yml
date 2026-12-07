@@ -10,6 +10,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: xmgo-verification-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   privacy:
     runs-on: ubuntu-24.04
@@ -51,11 +55,21 @@ jobs:
       - name: Select the CocoaPods version recorded in the lockfile
         shell: bash
         run: |
-          gem install cocoapods --version 1.16.2 --user-install --no-document
-          printf '%s/bin\n' "$(ruby -r rubygems -e 'print Gem.user_dir')" >> "$GITHUB_PATH"
+          set -euo pipefail
+          version=1.16.2
+          gem install cocoapods --version "$version" --user-install --no-document
+          gem_pod="$(ruby -r rubygems -e 'print File.join(Gem.user_dir, "bin", "pod")')"
+          bin="$RUNNER_TEMP/xmgo-cocoapods"
+          mkdir "$bin"
+          printf '#!/bin/bash\nexec %q %q "$@"\n' "$gem_pod" "_${version}_" > "$bin/pod"
+          chmod +x "$bin/pod"
+          [[ $("$bin/pod" --version) == "$version" ]]
+          printf '%s\n' "$bin" >> "$GITHUB_PATH"
       - name: Build and verify the iOS app
         shell: bash
         run: |
+          set -euo pipefail
+          [[ $(pod --version) == 1.16.2 ]]
           bash tool/build_ipa.sh
           flutter analyze --no-pub
           flutter test --no-pub
