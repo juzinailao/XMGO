@@ -1,0 +1,669 @@
+// Adapted from PiliPlus lib/utils/theme_utils.dart::getThemeData and
+// lib/common/style.dart, commit d9e9626f1a3f89cd9ca85e18f61aaba02634e12a.
+// Original source: https://github.com/bggRGjQaUbCoE/PiliPlus (GNU GPL v3).
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show PredictiveBackEvent;
+
+import '../services/app_log.dart';
+import '../storage/app_storage.dart';
+import 'glass_theme.dart';
+
+class AppAppearance extends ChangeNotifier {
+  static const defaultSeedColor = 0xFFC6265A;
+
+  AppAppearance(this.storage) {
+    AppLog.instance.trace("lib/common/theme.dart::AppAppearance.new");
+
+    _load();
+  }
+
+  final AppStorage storage;
+  ThemeMode _themeMode = ThemeMode.system;
+  Color _seedColor = const Color(defaultSeedColor);
+  double _textScale = 1;
+  bool _oledBlack = false;
+  final _pending = <String, Object>{};
+  String? error;
+
+  void reload() {
+    AppLog.instance.trace("lib/common/theme.dart::AppAppearance.reload");
+
+    _load();
+    notifyListeners();
+  }
+
+  void _load() {
+    AppLog.instance.trace("lib/common/theme.dart::AppAppearance._load");
+
+    final settings = storage.state['settings'] as Map;
+    final value = settings['appearance'] as Map? ?? const {};
+    final mode = value['themeMode'] ?? 'system';
+    _themeMode = ThemeMode.values.firstWhere((item) {
+      AppLog.instance.trace(
+        "lib/common/theme.dart::AppAppearance._load.closure#1",
+      );
+      return item.name == mode;
+    });
+    final color = value['seedColor'] ?? defaultSeedColor;
+    final scale = value['textScale'] ?? 1;
+    final oledBlack = value['oledBlack'] ?? false;
+    if (color is! int ||
+        color < 0 ||
+        color > 0xFFFFFFFF ||
+        scale is! num ||
+        !scale.isFinite ||
+        scale < 0.8 ||
+        scale > 1.5 ||
+        oledBlack is! bool) {
+      throw const FormatException('外观设置无效，请恢复有效备份');
+    }
+    _seedColor = Color(color);
+    _textScale = scale.toDouble();
+    _oledBlack = oledBlack;
+  }
+
+  Future<void> _save(Map<String, dynamic> changes) {
+    AppLog.instance.trace("lib/common/theme.dart::AppAppearance._save");
+    return AppLog.instance.runWithErrorScope(() async {
+      AppLog.instance.trace(
+        "lib/common/theme.dart::AppAppearance._save.closure#1",
+      );
+
+      final request = Object();
+      for (final key in changes.keys) {
+        _pending[key] = request;
+      }
+      try {
+        await storage.transaction((state) {
+          AppLog.instance.trace(
+            "lib/common/theme.dart::AppAppearance._save.closure#1.closure#1",
+          );
+
+          final settings = state['settings'] as Map;
+          final appearance = Map<String, dynamic>.from(
+            settings['appearance'] as Map? ?? const {},
+          );
+          settings['appearance'] = appearance..addAll(changes);
+        });
+        _load();
+        error = null;
+      } catch (failure, stack) {
+        if (!AppLog.instance.errorWasRecorded(failure)) {
+          AppLog.instance.write(
+            AppLogLevel.error,
+            'appearance',
+            'Saving appearance settings failed',
+            error: failure,
+            stackTrace: stack,
+          );
+        }
+        AppLog.instance.requestUploadPrompt();
+        error = '设置保存失败，原设置已保留';
+      } finally {
+        for (final key in changes.keys) {
+          if (identical(_pending[key], request)) _pending.remove(key);
+        }
+      }
+      notifyListeners();
+    });
+  }
+
+  ThemeMode get themeMode {
+    AppLog.instance.trace("lib/common/theme.dart::AppAppearance.themeMode.get");
+    return _themeMode;
+  }
+
+  Color get seedColor {
+    AppLog.instance.trace("lib/common/theme.dart::AppAppearance.seedColor.get");
+    return _seedColor;
+  }
+
+  double get textScale {
+    AppLog.instance.trace("lib/common/theme.dart::AppAppearance.textScale.get");
+    return _textScale;
+  }
+
+  bool get oledBlack {
+    AppLog.instance.trace("lib/common/theme.dart::AppAppearance.oledBlack.get");
+    return _oledBlack;
+  }
+
+  set themeMode(ThemeMode value) {
+    AppLog.instance.trace("lib/common/theme.dart::AppAppearance.themeMode.set");
+
+    if (!_pending.containsKey('themeMode') && _themeMode == value) return;
+    unawaited(_save({'themeMode': value.name}));
+  }
+
+  set seedColor(Color value) {
+    AppLog.instance.trace("lib/common/theme.dart::AppAppearance.seedColor.set");
+
+    if (!_pending.containsKey('seedColor') && _seedColor == value) return;
+    unawaited(_save({'seedColor': value.toARGB32()}));
+  }
+
+  set textScale(double value) {
+    AppLog.instance.trace("lib/common/theme.dart::AppAppearance.textScale.set");
+
+    if (!value.isFinite || value < 0.8 || value > 1.5) {
+      throw RangeError.value(
+        value,
+        'textScale',
+        'Expected a finite value from 0.8 to 1.5',
+      );
+    }
+    if (!_pending.containsKey('textScale') && _textScale == value) return;
+    unawaited(_save({'textScale': value}));
+  }
+
+  set oledBlack(bool value) {
+    AppLog.instance.trace("lib/common/theme.dart::AppAppearance.oledBlack.set");
+
+    if (!_pending.containsKey('oledBlack') && _oledBlack == value) return;
+    unawaited(_save({'oledBlack': value}));
+  }
+}
+
+class AppTextScaler extends TextScaler {
+  const AppTextScaler(this.systemScaler, this.appScale);
+
+  final TextScaler systemScaler;
+  final double appScale;
+
+  @override
+  double scale(double fontSize) {
+    AppLog.instance.trace("lib/common/theme.dart::AppTextScaler.scale");
+    return systemScaler.scale(fontSize) * appScale;
+  }
+
+  @override
+  double get textScaleFactor {
+    AppLog.instance.trace(
+      "lib/common/theme.dart::AppTextScaler.textScaleFactor.get",
+    );
+    return scale(14) / 14;
+  }
+}
+
+ThemeData getThemeData({
+  required Color seedColor,
+  required Brightness brightness,
+  bool oledBlack = false,
+}) {
+  AppLog.instance.trace("lib/common/theme.dart::getThemeData");
+
+  const fontFamily = 'HarmonyOS Sans SC';
+  final dark = brightness == Brightness.dark;
+  final isOled = brightness == Brightness.dark && oledBlack;
+  var colorScheme = ColorScheme.fromSeed(
+    seedColor: seedColor,
+    brightness: brightness,
+  );
+  if (seedColor.toARGB32() == AppAppearance.defaultSeedColor) {
+    colorScheme = colorScheme.copyWith(
+      primary: Color(dark ? 0xFFFF789F : 0xFFC6265A),
+      onPrimary: dark ? const Color(0xFF29111D) : Colors.white,
+      primaryContainer: Color(dark ? 0xFF432431 : 0xFFF8DFE8),
+      onPrimaryContainer: Color(dark ? 0xFFFFA1BC : 0xFFA41D45),
+      surface: Color(dark ? 0xFF121014 : 0xFFF9F7F9),
+      surfaceBright: Color(dark ? 0xFF3A2D37 : 0xFFFFFFFF),
+      surfaceContainerLow: Color(dark ? 0xFF211A23 : 0xFFF5EFF4),
+      surfaceContainer: Color(dark ? 0xFF251E27 : 0xFFF2EAEF),
+      surfaceContainerHigh: Color(dark ? 0xFF352A35 : 0xFFEFE9EF),
+      surfaceContainerHighest: Color(dark ? 0xFF413541 : 0xFFE8DFE7),
+      onSurface: Color(dark ? 0xFFFAF4FA : 0xFF241C25),
+      onSurfaceVariant: Color(dark ? 0xFFB6A9B7 : 0xFF625564),
+      outlineVariant: Color(dark ? 0xFF413541 : 0xFFE0D6DF),
+    );
+  }
+  if (isOled) {
+    colorScheme = colorScheme.copyWith(
+      surface: Colors.black,
+      surfaceDim: Colors.black,
+      surfaceBright: const Color(0xFF202020),
+      surfaceContainerLowest: Colors.black,
+      surfaceContainerLow: const Color(0xFF0A0A0A),
+      surfaceContainer: const Color(0xFF101010),
+      surfaceContainerHigh: const Color(0xFF181818),
+      surfaceContainerHighest: const Color(0xFF242424),
+      outline: const Color(0xFF96908E),
+      outlineVariant: const Color(0xFF45413F),
+    );
+  }
+  final buttonStyle = ButtonStyle(
+    minimumSize: const WidgetStatePropertyAll(Size(48, 48)),
+    padding: const WidgetStatePropertyAll(
+      EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+    ),
+    shape: WidgetStatePropertyAll(
+      RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+    ),
+    shadowColor: const WidgetStatePropertyAll(Colors.transparent),
+    animationDuration: const Duration(milliseconds: 160),
+  );
+  final glass = GlassColorTokens(colorScheme);
+  final glassOverlayShape = RoundedRectangleBorder(
+    borderRadius: BorderRadius.circular(GlassRadius.panel),
+    side: BorderSide(color: glass.edge),
+  );
+  final surfaceEdge = colorScheme.outlineVariant.withValues(alpha: .55);
+  final softShadow = colorScheme.shadow.withValues(alpha: dark ? .28 : .12);
+  return ThemeData(
+    useMaterial3: true,
+    colorScheme: colorScheme,
+    fontFamily: fontFamily,
+    scaffoldBackgroundColor: colorScheme.surface,
+    canvasColor: colorScheme.surface,
+    materialTapTargetSize: MaterialTapTargetSize.padded,
+    splashFactory: NoSplash.splashFactory,
+    hoverColor: colorScheme.onSurface.withValues(alpha: .04),
+    focusColor: colorScheme.primary.withValues(alpha: .1),
+    highlightColor: colorScheme.onSurface.withValues(alpha: .06),
+    textTheme: const TextTheme(
+      bodyLarge: TextStyle(fontSize: 15),
+      bodyMedium: TextStyle(fontSize: 14),
+      bodySmall: TextStyle(fontSize: 12),
+      titleLarge: TextStyle(fontSize: 18, fontWeight: FontWeight.w500),
+      titleMedium: TextStyle(fontSize: 15, fontWeight: FontWeight.w500),
+      titleSmall: TextStyle(fontSize: 14, fontWeight: FontWeight.w500),
+      headlineLarge: TextStyle(fontSize: 26),
+      headlineMedium: TextStyle(fontSize: 24),
+      headlineSmall: TextStyle(fontSize: 20),
+      labelLarge: TextStyle(fontSize: 14, fontWeight: FontWeight.w500),
+      labelMedium: TextStyle(fontSize: 12, fontWeight: FontWeight.w500),
+      labelSmall: TextStyle(fontSize: 11, fontWeight: FontWeight.w500),
+    ),
+    pageTransitionsTheme: PageTransitionsTheme(
+      builders: {
+        ...const PageTransitionsTheme().builders,
+        TargetPlatform.android: const _FadePageTransitionsBuilder(),
+        TargetPlatform.windows: const _FadePageTransitionsBuilder(),
+        TargetPlatform.linux: const _FadePageTransitionsBuilder(),
+      },
+    ),
+    appBarTheme: AppBarTheme(
+      elevation: 0,
+      titleSpacing: 20,
+      centerTitle: false,
+      scrolledUnderElevation: 0,
+      backgroundColor: colorScheme.surface,
+      surfaceTintColor: Colors.transparent,
+      titleTextStyle: TextStyle(
+        fontFamily: fontFamily,
+        fontSize: 18,
+        fontWeight: FontWeight.w700,
+        color: colorScheme.onSurface,
+      ),
+    ),
+    navigationBarTheme: NavigationBarThemeData(
+      backgroundColor: isOled ? Colors.black : colorScheme.surfaceContainerLow,
+      surfaceTintColor: Colors.transparent,
+      indicatorColor: Colors.transparent,
+      indicatorShape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(12),
+      ),
+      iconTheme: WidgetStateProperty.resolveWith((states) {
+        AppLog.instance.trace("lib/common/theme.dart::getThemeData.closure#1");
+
+        return IconThemeData(
+          color: states.contains(WidgetState.selected)
+              ? colorScheme.primary
+              : colorScheme.onSurfaceVariant,
+        );
+      }),
+    ),
+    navigationRailTheme: NavigationRailThemeData(
+      backgroundColor: colorScheme.surface,
+      indicatorShape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(12),
+      ),
+    ),
+    tabBarTheme: TabBarThemeData(
+      dividerHeight: 0,
+      indicatorSize: TabBarIndicatorSize.tab,
+      indicatorAnimation: TabIndicatorAnimation.linear,
+      indicator: ShapeDecoration(
+        color: colorScheme.primaryContainer,
+        shape: const StadiumBorder(),
+      ),
+      labelColor: colorScheme.onPrimaryContainer,
+      unselectedLabelColor: colorScheme.onSurfaceVariant,
+      labelStyle: const TextStyle(fontWeight: FontWeight.w700),
+      unselectedLabelStyle: const TextStyle(fontWeight: FontWeight.w500),
+    ),
+    scrollbarTheme: ScrollbarThemeData(
+      thumbVisibility: const WidgetStatePropertyAll(false),
+      trackVisibility: const WidgetStatePropertyAll(false),
+      thickness: WidgetStateProperty.resolveWith((states) {
+        AppLog.instance.trace("lib/common/theme.dart::getThemeData.closure#2");
+
+        return states.contains(WidgetState.hovered) ||
+                states.contains(WidgetState.dragged)
+            ? 4.0
+            : 2.5;
+      }),
+      thumbColor: WidgetStateProperty.resolveWith((states) {
+        AppLog.instance.trace("lib/common/theme.dart::getThemeData.closure#3");
+
+        final opacity = states.contains(WidgetState.dragged)
+            ? .48
+            : states.contains(WidgetState.hovered)
+            ? .32
+            : .18;
+        return colorScheme.onSurfaceVariant.withValues(alpha: opacity);
+      }),
+      radius: const Radius.circular(6),
+      crossAxisMargin: 3,
+      mainAxisMargin: 4,
+      minThumbLength: 28,
+      interactive: true,
+    ),
+    snackBarTheme: SnackBarThemeData(
+      elevation: 0,
+      actionTextColor: colorScheme.primary,
+      closeIconColor: colorScheme.secondary,
+      backgroundColor: colorScheme.secondaryContainer,
+      contentTextStyle: TextStyle(
+        fontFamily: fontFamily,
+        color: colorScheme.onSecondaryContainer,
+      ),
+    ),
+    cardTheme: CardThemeData(
+      elevation: isOled ? 0 : .5,
+      margin: EdgeInsets.zero,
+      color: colorScheme.surfaceContainerLow,
+      shadowColor: softShadow,
+      surfaceTintColor: Colors.transparent,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(18),
+        side: BorderSide(color: surfaceEdge),
+      ),
+    ),
+    dialogTheme: DialogThemeData(
+      elevation: 12,
+      shadowColor: glass.shadow,
+      surfaceTintColor: Colors.transparent,
+      barrierColor: glass.scrim,
+      shape: glassOverlayShape,
+      titleTextStyle: TextStyle(
+        fontFamily: fontFamily,
+        fontSize: 18,
+        fontWeight: FontWeight.w700,
+        color: colorScheme.onSurface,
+      ),
+      backgroundColor: glass.overlayFill,
+      constraints: const BoxConstraints(minWidth: 280, maxWidth: 420),
+    ),
+    bottomSheetTheme: BottomSheetThemeData(
+      backgroundColor: glass.overlayFill,
+      modalBarrierColor: glass.scrim,
+      surfaceTintColor: Colors.transparent,
+      elevation: 0,
+      shape: RoundedRectangleBorder(
+        borderRadius: const BorderRadius.vertical(
+          top: Radius.circular(GlassRadius.panel),
+        ),
+        side: BorderSide(color: glass.edge),
+      ),
+    ),
+    popupMenuTheme: PopupMenuThemeData(
+      position: PopupMenuPosition.under,
+      color: glass.overlayFill,
+      shape: glassOverlayShape,
+      elevation: 8,
+      shadowColor: glass.shadow,
+      surfaceTintColor: Colors.transparent,
+    ),
+    menuTheme: MenuThemeData(
+      style: MenuStyle(
+        backgroundColor: WidgetStatePropertyAll(glass.overlayFill),
+        surfaceTintColor: const WidgetStatePropertyAll(Colors.transparent),
+        shadowColor: WidgetStatePropertyAll(glass.shadow),
+        shape: WidgetStatePropertyAll(glassOverlayShape),
+        elevation: const WidgetStatePropertyAll(8),
+      ),
+    ),
+    sliderTheme: SliderThemeData(
+      activeTrackColor: colorScheme.primary,
+      inactiveTrackColor: colorScheme.onSurface.withValues(alpha: .14),
+      trackHeight: 3,
+      thumbColor: colorScheme.primary,
+      thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6),
+      overlayColor: colorScheme.primary.withValues(alpha: .12),
+    ),
+    tooltipTheme: TooltipThemeData(
+      waitDuration: const Duration(milliseconds: 700),
+      exitDuration: const Duration(milliseconds: 100),
+      showDuration: const Duration(seconds: 2),
+      preferBelow: false,
+      verticalOffset: 20,
+      constraints: const BoxConstraints(minHeight: 24, maxWidth: 240),
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+      margin: const EdgeInsets.symmetric(horizontal: 12),
+      textStyle: TextStyle(
+        fontFamily: fontFamily,
+        fontSize: 12,
+        height: 1.2,
+        color: colorScheme.onInverseSurface,
+      ),
+      decoration: BoxDecoration(
+        color: colorScheme.inverseSurface.withValues(alpha: .94),
+        borderRadius: BorderRadius.circular(6),
+        boxShadow: [
+          BoxShadow(
+            color: softShadow,
+            blurRadius: 12,
+            offset: const Offset(0, 2),
+          ),
+        ],
+      ),
+    ),
+    expansionTileTheme: ExpansionTileThemeData(
+      shape: const Border(),
+      collapsedShape: const Border(),
+      iconColor: colorScheme.primary,
+      textColor: colorScheme.onSurface,
+      collapsedIconColor: colorScheme.onSurfaceVariant,
+    ),
+    listTileTheme: ListTileThemeData(
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+      selectedColor: colorScheme.onPrimaryContainer,
+      selectedTileColor: colorScheme.primaryContainer,
+      iconColor: colorScheme.onSurfaceVariant,
+      controlAffinity: ListTileControlAffinity.leading,
+      minTileHeight: 48,
+      minVerticalPadding: 10,
+      horizontalTitleGap: 12,
+    ),
+    inputDecorationTheme: InputDecorationTheme(
+      filled: true,
+      fillColor: glass.filterFill(selected: false),
+      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+      border: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(14),
+        borderSide: BorderSide(color: colorScheme.outlineVariant),
+      ),
+      enabledBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(14),
+        borderSide: BorderSide(color: colorScheme.outlineVariant),
+      ),
+      focusedBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(14),
+        borderSide: BorderSide(color: colorScheme.primary, width: 2),
+      ),
+    ),
+    chipTheme: ChipThemeData(
+      shape: const StadiumBorder(),
+      backgroundColor: glass.filterFill(selected: false),
+      selectedColor: colorScheme.primaryContainer,
+      side: BorderSide(color: glass.edge),
+    ),
+    progressIndicatorTheme: ProgressIndicatorThemeData(
+      color: colorScheme.primary,
+      linearTrackColor: colorScheme.surfaceContainerHighest,
+      borderRadius: BorderRadius.circular(8),
+    ),
+    filledButtonTheme: FilledButtonThemeData(
+      style: buttonStyle.copyWith(
+        shape: const WidgetStatePropertyAll(StadiumBorder()),
+      ),
+    ),
+    outlinedButtonTheme: OutlinedButtonThemeData(style: buttonStyle),
+    textButtonTheme: TextButtonThemeData(style: buttonStyle),
+    elevatedButtonTheme: ElevatedButtonThemeData(
+      style: buttonStyle.copyWith(elevation: const WidgetStatePropertyAll(0)),
+    ),
+  );
+}
+
+class _FadePageTransitionsBuilder extends PageTransitionsBuilder {
+  const _FadePageTransitionsBuilder();
+
+  @override
+  Duration get transitionDuration {
+    AppLog.instance.trace(
+      "lib/common/theme.dart::_FadePageTransitionsBuilder.transitionDuration.get",
+    );
+    return const Duration(milliseconds: 180);
+  }
+
+  @override
+  Widget buildTransitions<T>(
+    PageRoute<T> route,
+    BuildContext context,
+    Animation<double> animation,
+    Animation<double> secondaryAnimation,
+    Widget child,
+  ) {
+    AppLog.instance.trace(
+      "lib/common/theme.dart::_FadePageTransitionsBuilder.buildTransitions",
+    );
+    if (Theme.of(context).platform != TargetPlatform.android) {
+      if (MediaQuery.disableAnimationsOf(context)) return child;
+      return FadeTransition(
+        opacity: animation.drive(CurveTween(curve: Curves.easeOutCubic)),
+        child: child,
+      );
+    }
+    return _PredictiveBackFadeTransition(
+      route: route,
+      animation: animation,
+      child: child,
+    );
+  }
+}
+
+class _PredictiveBackFadeTransition extends StatefulWidget {
+  const _PredictiveBackFadeTransition({
+    required this.route,
+    required this.animation,
+    required this.child,
+  });
+
+  final PageRoute<dynamic> route;
+  final Animation<double> animation;
+  final Widget child;
+
+  @override
+  State<_PredictiveBackFadeTransition> createState() {
+    AppLog.instance.trace(
+      "lib/common/theme.dart::_PredictiveBackFadeTransition.createState",
+    );
+    return _PredictiveBackFadeTransitionState();
+  }
+}
+
+class _PredictiveBackFadeTransitionState
+    extends State<_PredictiveBackFadeTransition>
+    with WidgetsBindingObserver {
+  Animation<double>? _committedOpacity;
+
+  @override
+  void initState() {
+    AppLog.instance.trace(
+      "lib/common/theme.dart::_PredictiveBackFadeTransitionState.initState",
+    );
+
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  bool handleStartBackGesture(PredictiveBackEvent backEvent) {
+    AppLog.instance.trace(
+      "lib/common/theme.dart::_PredictiveBackFadeTransitionState.handleStartBackGesture",
+    );
+
+    if (backEvent.isButtonEvent ||
+        !widget.route.isCurrent ||
+        !widget.route.popGestureEnabled) {
+      return false;
+    }
+    _committedOpacity = null;
+    widget.route.handleStartBackGesture(progress: 1 - backEvent.progress);
+    return true;
+  }
+
+  @override
+  void handleUpdateBackGestureProgress(PredictiveBackEvent backEvent) {
+    AppLog.instance.trace(
+      "lib/common/theme.dart::_PredictiveBackFadeTransitionState.handleUpdateBackGestureProgress",
+    );
+    widget.route.handleUpdateBackGestureProgress(
+      progress: 1 - backEvent.progress,
+    );
+  }
+
+  @override
+  void handleCancelBackGesture() {
+    AppLog.instance.trace(
+      "lib/common/theme.dart::_PredictiveBackFadeTransitionState.handleCancelBackGesture",
+    );
+    widget.route.handleCancelBackGesture();
+  }
+
+  @override
+  void handleCommitBackGesture() {
+    AppLog.instance.trace(
+      "lib/common/theme.dart::_PredictiveBackFadeTransitionState.handleCommitBackGesture",
+    );
+    final opacity = (_committedOpacity ?? widget.animation).value;
+    widget.route.handleCommitBackGesture();
+    final start = widget.animation.value;
+    if (!mounted || start == 0 || start == opacity) return;
+    setState(() {
+      AppLog.instance.trace(
+        'lib/common/theme.dart::_PredictiveBackFadeTransitionState.handleCommitBackGesture.closure#1',
+      );
+      // Keep the visible opacity when Flutter rebases its commit animation.
+      _committedOpacity = Tween<double>(
+        begin: 0,
+        end: opacity / start,
+      ).animate(widget.animation);
+    });
+  }
+
+  @override
+  void dispose() {
+    AppLog.instance.trace(
+      "lib/common/theme.dart::_PredictiveBackFadeTransitionState.dispose",
+    );
+
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    AppLog.instance.trace(
+      "lib/common/theme.dart::_PredictiveBackFadeTransitionState.build",
+    );
+    if (MediaQuery.disableAnimationsOf(context)) return widget.child;
+    return FadeTransition(
+      opacity: _committedOpacity ?? widget.animation,
+      child: widget.child,
+    );
+  }
+}

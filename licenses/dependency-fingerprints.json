@@ -1,0 +1,327 @@
+{
+  "dart/android_file_picker@2.1.3": {
+    "LICENSE": "12f7222de745bab3710ba88b59f33484ca423aa5e1deac9e56ed946706d5abab"
+  },
+  "dart/archive@4.6.0": {
+    "LICENSE": "32f97d332eae7453ec4079858e6f1d74be85beeb6d3881068b47d02a379cccea",
+    "LICENSE-other.md": "b8861b258b8eedd1605f5203b0f51e8022c5c156cb97da1c465e4e355672738b"
+  },
+  "dart/args@2.7.0": {
+    "LICENSE": "dfb09c74e29386cd3e2719f32d4995d59526179753931d31840757c77fbf2791"
+  },
+  "dart/asn1lib@1.6.8": {
+    "LICENSE": "8d2c61936a79c1561a92c0c4813411f10279b81e0c1bd49bd2f86a90f7538f9b"
+  },
+  "dart/async@2.13.1": {
+    "LICENSE": "ff15faa32a2e638107b7789592b14426162a75ba620044ee2340a20ec6ce5e73"
+  },
+  "dart/audio_service@0.18.19": {
+    "LICENSE": "9cad5d44e82dccb45ceb822e16932e3a127db1960dc68b0e49a33ba7ab62477f"
+  },
+  "dart/audio_service_platform_interface@0.1.3": {
+    "LICENSE": "160f8768e3bbab986314ac5cc28043bd49c131809c63b34ddc1c4511500aac84"
+  },
+  "dart/audio_service_web@0.1.4": {
+    "LICENSE": "ec9b14bdd5e74617c4c51770cb9df4cea156a82e05867df7ae36049f252f31a9"
+  },
+  "dart/audio_session@0.2.4": {
+    "LICENSE": "2568490c678ba27cc8a405238637c4ba76adc632232f05dc1c36cbf59381dba4"
+  },
+  "dart/boolean_selector@2.1.2": {
+    "LICENSE": "b71519245009a3b8f126196a5408ec031e216e8e0d985085958c6543f82a8a2a"
+  },
+  "dart/characters@1.4.1": {
+    "LICENSE": "0371d1da6a57fb791db29d29b95333429205f51f3cb2eb3a0c12d91838a38744"
+  },
+  "dart/clock@1.1.3": {
+    "LICENSE": "58d1e17ffe5109a7ae296caafcadfdbe6a7d176f0bc4ab01e12a689b0499d8bd"
+  },
+  "dart/collection@1.19.1": {
+    "LICENSE": "ff15faa32a2e638107b7789592b14426162a75ba620044ee2340a20ec6ce5e73"
+  },
+  "dart/convert@3.1.2": {
+    "LICENSE": "ad6a71997da90924b2cfb1fb47ec46537f70faf469efe016168794ae45ed6888"
+  },
+  "dart/cross_file@0.3.5+5": {
+    "LICENSE": "420f7739f169097f0aad1242045169cd643c8f1d94e62866fad265ae4c369b7d"
+  },
+  "dart/crypto@3.0.8": {
+    "LICENSE": "ad6a71997da90924b2cfb1fb47ec46537f70faf469efe016168794ae45ed6888"
+  },
+  "dart/dbus@0.8.0": {
+    "LICENSE": "1f256ecad192880510e84ad60474eab7589218784b9a50bc7ceee34c2b91f1d5"
+  },
+  "dart/dio@5.11.1": {
+    "LICENSE": "0b4d36faa9f74d67c3b7e082fc860c643b41f5bb14b4d262fe9c3559c88992b7"
+  },
+  "dart/dio_web_adapter@2.2.2": {
+    "LICENSE": "0b4d36faa9f74d67c3b7e082fc860c643b41f5bb14b4d262fe9c3559c88992b7"
+  },
+  "dart/encrypt@5.0.3": {
+    "LICENSE": "c127a9250631c1ae489f6372c4093602c5959d415cd8b52f9e49307f7b506a48"
+  },
+  "dart/fake_async@1.3.3": {
+    "LICENSE": "58d1e17ffe5109a7ae296caafcadfdbe6a7d176f0bc4ab01e12a689b0499d8bd"
+  },
+  "dart/ffi@2.2.0": {
+    "LICENSE": "0371d1da6a57fb791db29d29b95333429205f51f3cb2eb3a0c12d91838a38744"
+  },
+  "dart/ffi_leak_tracker@0.1.2": {
+    "LICENSE": "332f290333e64ed007b4f59aeeebd8fd3ceaadfbfa226a6cf2a3ab1583281624"
+  },
+  "dart/file@7.0.1": {
+    "LICENSE": "f6df86b1412172537273e8e80ee2fb8a66aa7307ce0b39ea5ddab47ca41b8c49"
+  },
+  "dart/file_picker@13.3.2": {
+    "LICENSE": "6278994817bd65fa32404e53c3a62a09d824d3f9a71f7fadcaca3e4f02641d66"
+  },
+  "dart/file_picker_darwin@2.4.2": {
+    "LICENSE": "12f7222de745bab3710ba88b59f33484ca423aa5e1deac9e56ed946706d5abab"
+  },
+  "dart/file_picker_linux@2.0.3": {
+    "LICENSE": "12f7222de745bab3710ba88b59f33484ca423aa5e1deac9e56ed946706d5abab"
+  },
+  "dart/file_picker_platform_interface@4.2.0": {
+    "LICENSE": "12f7222de745bab3710ba88b59f33484ca423aa5e1deac9e56ed946706d5abab"
+  },
+  "dart/file_picker_web@4.2.0": {
+    "LICENSE": "12f7222de745bab3710ba88b59f33484ca423aa5e1deac9e56ed946706d5abab"
+  },
+  "dart/fixnum@1.1.1": {
+    "LICENSE": "ff0b91d4f3c32b25cb6ec84985e8da89b0ba2a2b2f7eef353cda5e5423a20390"
+  },
+  "dart/flutter@0.0.0": {
+    "LICENSE": "a598db94b6290ffbe10b5ecf911057b6a943351c727fdda9e5f2891d68700a20"
+  },
+  "dart/flutter_cache_manager@3.5.0": {
+    "LICENSE": "c18c2b23af83fdb3dc1c857b1df7561f7807fc3667a01d9475878733258d840e"
+  },
+  "dart/flutter_inappwebview@6.1.5": {
+    "LICENSE": "23d164b37c82a2c2e1061bbc367c609f718951ddb70de7e0ac5fe9058c91844a"
+  },
+  "dart/flutter_inappwebview_android@1.1.3": {
+    "LICENSE": "23d164b37c82a2c2e1061bbc367c609f718951ddb70de7e0ac5fe9058c91844a"
+  },
+  "dart/flutter_inappwebview_internal_annotations@1.3.0": {
+    "LICENSE": "23d164b37c82a2c2e1061bbc367c609f718951ddb70de7e0ac5fe9058c91844a"
+  },
+  "dart/flutter_inappwebview_ios@1.1.2": {
+    "LICENSE": "23d164b37c82a2c2e1061bbc367c609f718951ddb70de7e0ac5fe9058c91844a"
+  },
+  "dart/flutter_inappwebview_macos@1.1.2": {
+    "LICENSE": "23d164b37c82a2c2e1061bbc367c609f718951ddb70de7e0ac5fe9058c91844a"
+  },
+  "dart/flutter_inappwebview_platform_interface@1.3.0+1": {
+    "LICENSE": "23d164b37c82a2c2e1061bbc367c609f718951ddb70de7e0ac5fe9058c91844a"
+  },
+  "dart/flutter_inappwebview_web@1.1.2": {
+    "LICENSE": "23d164b37c82a2c2e1061bbc367c609f718951ddb70de7e0ac5fe9058c91844a"
+  },
+  "dart/flutter_inappwebview_windows@0.6.0": {
+    "LICENSE": "d98181ad10d102e1fb4d8214315c074699f01423725c9fb6bfe931f36342769c"
+  },
+  "dart/flutter_localizations@0.0.0": {
+    "LICENSE": "a598db94b6290ffbe10b5ecf911057b6a943351c727fdda9e5f2891d68700a20"
+  },
+  "dart/flutter_secure_storage@11.2.0": {
+    "LICENSE": "55dafb084270616f95b9bea53654adda8bdcad95c022a83c4cf8769073f829fa"
+  },
+  "dart/flutter_secure_storage_darwin@0.4.3": {
+    "LICENSE": "3754c516086c62307896512b68024837bee5d2bea42a55cfd03f7448b92b06c8"
+  },
+  "dart/flutter_secure_storage_linux@3.0.3": {
+    "LICENSE": "55dafb084270616f95b9bea53654adda8bdcad95c022a83c4cf8769073f829fa"
+  },
+  "dart/flutter_secure_storage_platform_interface@2.1.1": {
+    "LICENSE": "55dafb084270616f95b9bea53654adda8bdcad95c022a83c4cf8769073f829fa"
+  },
+  "dart/flutter_secure_storage_web@2.1.1": {
+    "LICENSE": "55dafb084270616f95b9bea53654adda8bdcad95c022a83c4cf8769073f829fa"
+  },
+  "dart/flutter_secure_storage_windows@4.2.2": {
+    "LICENSE": "55dafb084270616f95b9bea53654adda8bdcad95c022a83c4cf8769073f829fa"
+  },
+  "dart/flutter_test@0.0.0": {
+    "LICENSE": "a598db94b6290ffbe10b5ecf911057b6a943351c727fdda9e5f2891d68700a20"
+  },
+  "dart/flutter_web_plugins@0.0.0": {
+    "LICENSE": "a598db94b6290ffbe10b5ecf911057b6a943351c727fdda9e5f2891d68700a20"
+  },
+  "dart/http@1.6.0": {
+    "LICENSE": "3c32b53167c7dae9190c38dab5dd9fe1789c53623ebc7d1babcb29914c5b3f16"
+  },
+  "dart/http_parser@4.1.2": {
+    "LICENSE": "3c32b53167c7dae9190c38dab5dd9fe1789c53623ebc7d1babcb29914c5b3f16"
+  },
+  "dart/intl@0.20.3": {
+    "LICENSE": "7e124af6a556f045cb3a20cafbdaa31602ac2c82cbcb3c3b15faaaf514b06028"
+  },
+  "dart/jni@1.1.2": {
+    "LICENSE": "08a004aa8956c3cf3b24f7f69c966247233953e18e6afaa61191ea47b7eb70f6"
+  },
+  "dart/jni_flutter@1.0.4+1": {
+    "LICENSE": "b1fcb475d67817411f335ac92872507011e574c4cb29cfdaaf7707b75641932c"
+  },
+  "dart/jni_util@1.0.0": {
+    "LICENSE": "b1fcb475d67817411f335ac92872507011e574c4cb29cfdaaf7707b75641932c"
+  },
+  "dart/js@0.7.2": {
+    "LICENSE": "efa4eaf6fdec22a36a61395ea70843db9ae815760bf663e068012c92b93c0184"
+  },
+  "dart/leak_tracker@11.0.2": {
+    "LICENSE": "08a004aa8956c3cf3b24f7f69c966247233953e18e6afaa61191ea47b7eb70f6"
+  },
+  "dart/leak_tracker_flutter_testing@3.0.10": {
+    "LICENSE": "08a004aa8956c3cf3b24f7f69c966247233953e18e6afaa61191ea47b7eb70f6"
+  },
+  "dart/leak_tracker_testing@3.0.2": {
+    "LICENSE": "08a004aa8956c3cf3b24f7f69c966247233953e18e6afaa61191ea47b7eb70f6"
+  },
+  "dart/matcher@0.12.20": {
+    "LICENSE": "3c32b53167c7dae9190c38dab5dd9fe1789c53623ebc7d1babcb29914c5b3f16"
+  },
+  "dart/material_color_utilities@0.13.0": {
+    "LICENSE": "d103f246ef4c18dab8af0c1dcf6a8af884e5cff554da7261a48ac43c17d98f2e"
+  },
+  "dart/meta@1.19.0": {
+    "LICENSE": "b71519245009a3b8f126196a5408ec031e216e8e0d985085958c6543f82a8a2a"
+  },
+  "dart/mime@2.1.0": {
+    "LICENSE": "ff15faa32a2e638107b7789592b14426162a75ba620044ee2340a20ec6ce5e73"
+  },
+  "dart/package_config@3.0.0": {
+    "LICENSE": "0371d1da6a57fb791db29d29b95333429205f51f3cb2eb3a0c12d91838a38744"
+  },
+  "dart/path@1.9.1": {
+    "LICENSE": "3c32b53167c7dae9190c38dab5dd9fe1789c53623ebc7d1babcb29914c5b3f16"
+  },
+  "dart/path_provider@2.1.6": {
+    "LICENSE": "420f7739f169097f0aad1242045169cd643c8f1d94e62866fad265ae4c369b7d"
+  },
+  "dart/path_provider_android@2.3.1": {
+    "LICENSE": "420f7739f169097f0aad1242045169cd643c8f1d94e62866fad265ae4c369b7d"
+  },
+  "dart/path_provider_foundation@2.5.1": {
+    "LICENSE": "420f7739f169097f0aad1242045169cd643c8f1d94e62866fad265ae4c369b7d"
+  },
+  "dart/path_provider_linux@2.2.2": {
+    "LICENSE": "420f7739f169097f0aad1242045169cd643c8f1d94e62866fad265ae4c369b7d"
+  },
+  "dart/path_provider_platform_interface@2.1.3": {
+    "LICENSE": "420f7739f169097f0aad1242045169cd643c8f1d94e62866fad265ae4c369b7d"
+  },
+  "dart/path_provider_windows@2.3.0": {
+    "LICENSE": "89519eca6f7b9529b35bdddd623a58c3af06a88c458dbd6531ddb4675acf75a9"
+  },
+  "dart/petitparser@7.1.0": {
+    "LICENSE": "0be767174b97278f17da4923a74169e8645631f03ea3d8482ec3523c9b1a0dd3"
+  },
+  "dart/platform@3.2.0": {
+    "LICENSE": "143839f62c9b7f88143ea9f688361c27050888acde7696b34e04414bd254fafc"
+  },
+  "dart/plugin_platform_interface@2.1.8": {
+    "LICENSE": "89519eca6f7b9529b35bdddd623a58c3af06a88c458dbd6531ddb4675acf75a9"
+  },
+  "dart/pointycastle@3.9.1": {
+    "LICENSE": "3a7bb295473da049a1c6edd2f8c41b9e526a4e80f200c0200cc5600b2634df3f"
+  },
+  "dart/posix@6.5.4": {
+    "LICENSE": "aaf6271abd048deb3125828613f1797b7556472de6c7acd7103bd43e9cb6a84b"
+  },
+  "dart/rxdart@0.28.0": {
+    "LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+  },
+  "dart/sky_engine@0.0.0": {
+    "LICENSE": "3c0040023a5789bf56d6bf41fd44f08b21758523d41f128fb7dd6beb398d1191"
+  },
+  "dart/source_span@1.10.2": {
+    "LICENSE": "3c32b53167c7dae9190c38dab5dd9fe1789c53623ebc7d1babcb29914c5b3f16"
+  },
+  "dart/sqflite@2.4.5": {
+    "LICENSE": "c81f9454cf3107c116bc3c1fd22b7d751523a2b11e17cf90c0db3327d3c9e0da"
+  },
+  "dart/sqflite_android@2.4.5": {
+    "LICENSE": "c81f9454cf3107c116bc3c1fd22b7d751523a2b11e17cf90c0db3327d3c9e0da"
+  },
+  "dart/sqflite_common@2.5.15": {
+    "LICENSE": "c81f9454cf3107c116bc3c1fd22b7d751523a2b11e17cf90c0db3327d3c9e0da"
+  },
+  "dart/sqflite_darwin@2.4.5": {
+    "LICENSE": "c81f9454cf3107c116bc3c1fd22b7d751523a2b11e17cf90c0db3327d3c9e0da"
+  },
+  "dart/sqflite_platform_interface@2.4.3": {
+    "LICENSE": "c81f9454cf3107c116bc3c1fd22b7d751523a2b11e17cf90c0db3327d3c9e0da"
+  },
+  "dart/stack_trace@1.12.2": {
+    "LICENSE": "ff0b91d4f3c32b25cb6ec84985e8da89b0ba2a2b2f7eef353cda5e5423a20390"
+  },
+  "dart/stream_channel@2.1.4": {
+    "LICENSE": "ff15faa32a2e638107b7789592b14426162a75ba620044ee2340a20ec6ce5e73"
+  },
+  "dart/string_scanner@1.4.1": {
+    "LICENSE": "3c32b53167c7dae9190c38dab5dd9fe1789c53623ebc7d1babcb29914c5b3f16"
+  },
+  "dart/synchronized@3.6.1": {
+    "LICENSE": "6d07c6bb60afb906049d507e19fcc4c6b59e35c0dd0f8a7302e87b3fb0576900"
+  },
+  "dart/term_glyph@1.2.2": {
+    "LICENSE": "ea97a7558a7bd7cee4e2355f7529e3cbebb0dcbb546ddb9a90f10c9eb6b08da5"
+  },
+  "dart/test_api@0.7.12": {
+    "LICENSE": "ff1b9f0df9036c04be424b1e3ce12789bea880ad5ffc3a48e069ae2d40a087a4"
+  },
+  "dart/typed_data@1.4.0": {
+    "LICENSE": "ff15faa32a2e638107b7789592b14426162a75ba620044ee2340a20ec6ce5e73"
+  },
+  "dart/uuid@4.6.0": {
+    "LICENSE": "ad3e5523e51004e94ba9ce728805b1b4242dbccdb65e62b523800e35a8a7cfdc"
+  },
+  "dart/vector_math@2.4.4": {
+    "LICENSE": "420f7739f169097f0aad1242045169cd643c8f1d94e62866fad265ae4c369b7d"
+  },
+  "dart/vm_service@15.4.0": {
+    "LICENSE": "ad6a71997da90924b2cfb1fb47ec46537f70faf469efe016168794ae45ed6888"
+  },
+  "dart/web@1.1.2": {
+    "LICENSE": "aa913ff50d7542eb8cc35b9f48a80928ac6819ba9057f85d424655e3e8dc271c"
+  },
+  "dart/win32@6.4.0": {
+    "LICENSE": "87ef8bccdd619f2345ba5b9026cf1d6cccb305e36ab83849a8a3af9293abde7e"
+  },
+  "dart/windows_file_picker@2.0.1": {
+    "LICENSE": "12f7222de745bab3710ba88b59f33484ca423aa5e1deac9e56ed946706d5abab"
+  },
+  "dart/xdg_directories@1.1.0": {
+    "LICENSE": "89519eca6f7b9529b35bdddd623a58c3af06a88c458dbd6531ddb4675acf75a9"
+  },
+  "dart/xml@7.1.0": {
+    "LICENSE": "0be767174b97278f17da4923a74169e8645631f03ea3d8482ec3523c9b1a0dd3"
+  },
+  "ios/Flutter@1.0.0/3.47.9": {
+    "LICENSE": "a598db94b6290ffbe10b5ecf911057b6a943351c727fdda9e5f2891d68700a20"
+  },
+  "ios/OrderedSet@6.0.3": {
+    "LICENSE": "945c689bd3cb81ff1d267f74788bdd5bf6548be8d42c504be60ec1beb911ea2f"
+  },
+  "ios/audio_service@0.0.1": {
+    "LICENSE": "9cad5d44e82dccb45ceb822e16932e3a127db1960dc68b0e49a33ba7ab62477f"
+  },
+  "ios/audio_session@0.0.1": {
+    "LICENSE": "2568490c678ba27cc8a405238637c4ba76adc632232f05dc1c36cbf59381dba4"
+  },
+  "ios/file_picker_darwin@1.0.0": {
+    "LICENSE": "12f7222de745bab3710ba88b59f33484ca423aa5e1deac9e56ed946706d5abab"
+  },
+  "ios/flutter_inappwebview_ios@0.0.1": {
+    "LICENSE": "23d164b37c82a2c2e1061bbc367c609f718951ddb70de7e0ac5fe9058c91844a"
+  },
+  "ios/flutter_secure_storage_darwin@10.0.0": {
+    "LICENSE": "3754c516086c62307896512b68024837bee5d2bea42a55cfd03f7448b92b06c8"
+  },
+  "ios/path_provider_foundation@0.0.1": {
+    "LICENSE": "420f7739f169097f0aad1242045169cd643c8f1d94e62866fad265ae4c369b7d"
+  },
+  "ios/sqflite_darwin@0.0.4": {
+    "LICENSE": "c81f9454cf3107c116bc3c1fd22b7d751523a2b11e17cf90c0db3327d3c9e0da"
+  }
+}

@@ -1,0 +1,7 @@
+analyzer:
+  exclude:
+    - .toolchain/**
+    - .upstream/**
+    - build/**
+    - licenses/**
+    - ios/**

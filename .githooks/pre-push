@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+cd "$(git rev-parse --show-toplevel)"
+[[ $# == 2 ]] || exit 1
+tool/verify_publisher.sh "$1" "$2"
+tool/check_source.sh local
+
+while read -r local_ref local_oid remote_ref remote_oid; do
+  [[ $local_oid =~ ^[0-9a-f]{40}$ && $remote_oid =~ ^[0-9a-f]{40}$ ]] || exit 1
+  if [[ $local_oid == 0000000000000000000000000000000000000000 ]]; then
+    continue
+  fi
+  tool/check_push_commits.py "$local_oid" "$remote_oid"
+done
