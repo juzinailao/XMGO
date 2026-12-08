@@ -17,6 +17,13 @@
 
 XMGO 是一个基于 Flutter 的独立 iOS 音频客户端，沿用 XMPlus 的音频业务。
 
+## 界面预览
+
+<p align="center">
+  <img src="./docs/screenshots/home-light.jpg" width="47%" alt="XMGO 首页浅色模式">
+  <img src="./docs/screenshots/home-dark.jpg" width="47%" alt="XMGO 首页深色模式">
+</p>
+
 ## 功能
 
 - 浏览推荐、榜单和分类，也可以搜索专辑、声音和主播。
