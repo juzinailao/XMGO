@@ -4,7 +4,7 @@
 
 <h1 align="center">XMGO</h1>
 
-<p align="center">XMGO ios 第三方喜马拉雅免费听书 app，跳过广告过程，直接听说</p>
+<p align="center">XMGO ios 第三方喜马拉雅免费听书 app，跳过广告过程，直接听书</p>
 
 <p align="center">
   <code>iOS 15.0+</code> · <a href="./LICENSE">AGPL-3.0-or-later</a>
