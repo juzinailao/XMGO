@@ -1,8 +1,33 @@
-# XMGO
+<p align="center">
+  <img src="./assets/branding/xmgo.png" width="112" height="112" alt="XMGO 应用图标">
+</p>
 
-XMGO ios 第三方喜马拉雅免费听书 app，跳过广告过程，直接听说
+<h1 align="center">XMGO</h1>
 
-XMGO 是一个基于 Flutter 的独立 iOS 音频客户端，沿用 XMPlus 的音频业务。应用提供内容发现、搜索、书架、收听历史、离线下载、多账号与听时管理。首页头像可以打开侧栏。界面支持浅色、深色和跟随系统，iOS 26 上支持原生 Liquid Glass，较早系统使用兼容材质。
+<p align="center">XMGO ios 第三方喜马拉雅免费听书 app，跳过广告过程，直接听说</p>
+
+<p align="center">
+  <code>iOS 15.0+</code> · <a href="./LICENSE">AGPL-3.0-or-later</a>
+</p>
+
+<p align="center">
+  <strong><a href="https://github.com/juzinailao/XMGO/releases/latest/download/XMGO.ipa">下载最新版 IPA</a></strong>
+  · <a href="https://github.com/juzinailao/XMGO/releases">发布记录</a>
+</p>
+
+XMGO 是一个基于 Flutter 的独立 iOS 音频客户端，沿用 XMPlus 的音频业务。
+
+## 功能
+
+- 浏览推荐、榜单和分类，也可以搜索专辑、声音和主播。
+- 在书架管理收藏、收听历史和下载，从上次听到的位置继续收听。
+- 播放器支持播放队列、倍速和定时关闭。
+- 轻点首页头像打开侧栏，管理账号、听时和偏好。
+- 外观可选浅色、深色或跟随系统。iOS 26 支持原生 Liquid Glass，较早系统使用兼容材质。
+
+## 安装
+
+在发布页下载 `XMGO.ipa`，并用同页的 `XMGO.ipa.sha256` 校验文件。IPA 需要使用你自己的签名安装。覆盖安装及资料保留取决于安装工具使用的应用标识、签名和授权配置。
 
 ## 构建
 
@@ -16,7 +41,7 @@ bash tool/build_ipa.sh
 tool/audit_ipa.sh
 ```
 
-构建生成 `dist/XMGO.ipa` 和对应的 SHA-256 文件。该设备版 IPA 无开发者签名，需使用你自己的签名方式安装。覆盖安装及资料保留取决于安装工具使用的应用标识、签名和授权配置。
+构建生成 `dist/XMGO.ipa` 和对应的 SHA-256 文件。
 
 ## 许可证与资源
 
