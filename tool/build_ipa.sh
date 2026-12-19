@@ -55,11 +55,19 @@ XCODE_XCCONFIG_FILE="$stage/Build.xcconfig" \
 app=build/ios/iphoneos/Runner.app
 plist="$app/Info.plist"
 built_id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$plist")
-[[ $built_id == "$bundle_id" ]]
+[[ $built_id == "$bundle_id" ]] || exit 1
+version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$plist")
+build=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$plist")
+expected=$(awk '/^version:/ {print $2}' pubspec.yaml)
+if [[ ! $version =~ ^[0-9]+[.][0-9]+[.][0-9]+$ || ! $build =~ ^[0-9]+$ ||
+      "$expected" != "$version+$build" ]]; then
+  printf '%s\n' 'IPA version or build does not match pubspec.yaml.' >&2
+  exit 1
+fi
 binary=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$plist")
-[[ $(xcrun lipo -archs "$app/$binary") == arm64 ]]
-[[ $(/usr/libexec/PlistBuddy -c 'Print :CFBundleSupportedPlatforms:0' "$plist") == iPhoneOS ]]
-[[ ! -e "$app/embedded.mobileprovision" ]]
+[[ $(xcrun lipo -archs "$app/$binary") == arm64 ]] || exit 1
+[[ $(/usr/libexec/PlistBuddy -c 'Print :CFBundleSupportedPlatforms:0' "$plist") == iPhoneOS ]] || exit 1
+[[ ! -e "$app/embedded.mobileprovision" ]] || exit 1
 
 mkdir -p "$stage/Payload" dist
 payload_app="$stage/Payload/XMGO.app"
@@ -80,6 +88,16 @@ find "$payload_app" -type d -name _CodeSignature -prune -exec rm -rf '{}' +
 ditto -c -k --norsrc --keepParent "$stage/Payload" "$stage/XMGO.ipa"
 unzip -tq "$stage/XMGO.ipa"
 unzip -Z1 "$stage/XMGO.ipa" | grep -Fx 'Payload/XMGO.app/Info.plist' >/dev/null
+# Keep every build, including rebuilds of the same version, independent of
+# the unversioned paths used by the verification workflow.
+mkdir -p "dist/v$version"
+archive="dist/v$version/Build-$build"
+if ! mkdir "$archive" 2>/dev/null; then
+  archive=$(mktemp -d "$archive.XXXXXXXX")
+fi
+cp "$stage/XMGO.ipa" "$archive/XMGO.ipa"
+(cd "$archive" && shasum -a 256 XMGO.ipa > XMGO.ipa.sha256)
+printf 'Archived %s (Build %s) in %s\n' "$version" "$build" "$archive"
 mv "$stage/XMGO.ipa" dist/XMGO.ipa
 (cd dist && shasum -a 256 XMGO.ipa > XMGO.ipa.sha256)
 printf '%s\n' 'Unsigned device IPA written to dist/XMGO.ipa.'

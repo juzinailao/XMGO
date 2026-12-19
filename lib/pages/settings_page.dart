@@ -4,6 +4,7 @@
 // Source: https://github.com/bggRGjQaUbCoE/PiliPlus
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../common/theme.dart';
 import '../common/widgets/adaptive_text.dart';
@@ -499,8 +500,17 @@ class _SettingsCard extends StatelessWidget {
   }
 }
 
-class _AboutSettings extends StatelessWidget {
+class _AboutSettings extends StatefulWidget {
   const _AboutSettings();
+
+  @override
+  State<_AboutSettings> createState() => _AboutSettingsState();
+}
+
+class _AboutSettingsState extends State<_AboutSettings> {
+  // Read the installed iOS bundle once when this page opens.
+  late final _version = const MethodChannel('com.xmgo.player/app')
+      .invokeMapMethod<String, String>('version');
 
   @override
   Widget build(BuildContext context) {
@@ -513,6 +523,23 @@ class _AboutSettings extends StatelessWidget {
         ),
         const SizedBox(height: 12),
         const PageHeading('XMGO'),
+        FutureBuilder<Map<String, String>?>(
+          future: _version,
+          builder: (context, snapshot) {
+            final version = snapshot.data?['version'];
+            final build = snapshot.data?['build'];
+            if (version == null || build == null) return const SizedBox.shrink();
+            return Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Text(
+                '版本 $version（Build $build）',
+                style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                ),
+              ),
+            );
+          },
+        ),
         const SizedBox(height: 8),
         const Text('独立的喜马拉雅音频客户端，基于 XMPlus 开源源码。'),
         const SizedBox(height: 4),

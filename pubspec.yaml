@@ -1,7 +1,7 @@
 name: xmgo
 description: XMGO iOS 音频客户端
 publish_to: none
-version: 0.1.0+10
+version: 0.1.1+11
 environment:
   sdk: '>=3.13.7 <4.0.0'
   flutter: '>=3.47.9'

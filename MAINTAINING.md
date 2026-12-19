@@ -1,5 +1,13 @@
 # XMGO 维护
 
+## 版本管理
+
+每次正式发布都要更新 `pubspec.yaml` 的版本号和构建号，并同步更新 README 与 CHANGELOG。构建脚本会检查安装包的版本，再按版本和构建号单独保存 IPA 与 SHA-256 文件。
+
+发布前核对源码、IPA 及校验和。每个正式版本使用独立的 `v主版本.次版本.修订号` 标签和 GitHub Release，附件保持 `XMGO.ipa` 与 `XMGO.ipa.sha256` 两个名称。保留已有的标签、发布记录和附件。修正已发布的版本时递增版本号，创建新的发布记录。
+
+## 提交与校验
+
 在主维护者的独立克隆中，设置仓库级的 Git 作者与邮箱，启用 `core.hooksPath=.githooks`，并将签名配置设为该克隆实际使用的签名策略。现行发布检查要求维护提交不附带签名。需要启用独立签名时，先更新验证流程、配置新密钥并检查签名身份。
 
 维护者的仓库级配置包括 `xmgo.publisher`、`xmgo.publisherEmail`、`xmgo.privacyList` 和 `xmgo.githubConfigDir`。私人关键词文件与 GitHub CLI 配置目录用绝对路径指向仓库之外。认证必须使用维护账号，并在推送前运行 `tool/verify_publisher.sh`。可设置 `XMGO_GH_BIN` 和 `XMGO_GITLEAKS_BIN` 指向经验证的二进制文件。

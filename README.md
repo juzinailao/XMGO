@@ -7,12 +7,13 @@
 <p align="center">XMGO ios 第三方喜马拉雅免费听书 app，跳过广告过程，直接听书</p>
 
 <p align="center">
-  <code>iOS 15.0+</code> · <a href="./LICENSE">AGPL-3.0-or-later</a>
+  <a href="./CHANGELOG.md">v0.1.1</a> · <code>iOS 15.0+</code> · <a href="./LICENSE">AGPL-3.0-or-later</a>
 </p>
 
 <p align="center">
   <strong><a href="https://github.com/juzinailao/XMGO/releases/latest/download/XMGO.ipa">下载最新版 IPA</a></strong>
-  · <a href="https://github.com/juzinailao/XMGO/releases">发布记录</a>
+  · <a href="https://github.com/juzinailao/XMGO/releases">历史版本下载</a>
+  · <a href="./CHANGELOG.md">更新日志</a>
 </p>
 
 XMGO 是一个基于 Flutter 的独立 iOS 音频客户端，沿用 XMPlus 的音频业务。
@@ -48,7 +49,7 @@ bash tool/build_ipa.sh
 tool/audit_ipa.sh
 ```
 
-构建生成 `dist/XMGO.ipa` 和对应的 SHA-256 文件。
+构建生成 `dist/XMGO.ipa` 和对应的 SHA-256 文件。每次构建还会单独归档到 `dist/v版本号/Build-构建号/`。重复构建同一版本时会自动创建带后缀的新目录。
 
 ## 许可证与资源
 

@@ -1287,6 +1287,28 @@ void main() {
       expect(find.text('下载目录'), findsOneWidget);
       navigator.currentState!.pop();
       await tester.pumpAndSettle();
+      const channel = MethodChannel('com.xmgo.player/app');
+      final messenger = tester.binding.defaultBinaryMessenger;
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      final about = find.byKey(const ValueKey('drawer-about'));
+      await tester.ensureVisible(about);
+      await tester.pumpAndSettle();
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        expect(call.method, 'version');
+        return {'version': '2.3.4', 'build': '56'};
+      });
+      await _tap(tester, about);
+      expect(find.text('版本 2.3.4（Build 56）'), findsOneWidget);
+      expect(find.text('开源许可证'), findsOneWidget);
+      navigator.currentState!.pop();
+      await tester.pumpAndSettle();
+      messenger.setMockMethodCallHandler(channel, null);
+      await _tap(tester, about);
+      expect(find.text('版本 2.3.4（Build 56）'), findsNothing);
+      expect(find.text('开源许可证'), findsOneWidget);
+      navigator.currentState!.pop();
+      await tester.pumpAndSettle();
+
       final dismiss = await tester.startGesture(const Offset(242, 221));
       await dismiss.moveBy(const Offset(-184, 0));
       await dismiss.up();
