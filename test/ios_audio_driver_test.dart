@@ -36,4 +36,21 @@ void main() {
     });
     expect(events.last.arguments, .7);
   });
+
+  test('手动播放和自动连播向 iOS 传递不同的播放意图', () async {
+    const channel = MethodChannel('com.xmgo.player/audio');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final commands = <Object?>[];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      expect(call.method, 'play');
+      commands.add(call.arguments);
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    final driver = IosAudioDriver();
+    await driver.play(userInitiated: true);
+    await driver.play(userInitiated: false);
+    expect(commands, [true, false]);
+  });
 }

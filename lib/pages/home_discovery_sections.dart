@@ -2,6 +2,8 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../common/widgets/media_title.dart';
+
 import '../api/xmly_browse.dart';
 import '../api/xmly_client.dart';
 import '../api/xmly_experience.dart';
@@ -293,8 +295,9 @@ class _HomeRecentSectionState extends State<HomeRecentSection> {
             ),
           ),
           const SizedBox(height: 7),
-          Text(
+          MediaTitle(
             album.title,
+            album: album,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: theme.textTheme.titleSmall?.copyWith(

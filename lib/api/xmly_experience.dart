@@ -386,6 +386,7 @@ class XmlyExperience {
     final anchor = xmlyMap(data['anchor']);
     // Keep only public metadata; authorization/follow state is account-specific.
     final album = Album.fromApi({
+      ...MediaPrice.fields(base),
       for (final key in [
         'albumId',
         'title',
@@ -630,6 +631,7 @@ class XmlyExperience {
       "lib/api/xmly_experience.dart::XmlyExperience._album",
     );
     return Album.fromApi({
+      ...MediaPrice.fields(row),
       'albumId': row['albumId'],
       'title': row['albumTitle'],
       'intro': row['albumIntro'],

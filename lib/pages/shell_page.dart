@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../common/glass_theme.dart';
+import '../common/window_layout.dart';
 import '../common/theme.dart';
 import '../common/widgets/app_header.dart';
 import '../common/widgets/glass_navigation_bar.dart';
@@ -208,8 +209,18 @@ class _ShellPageState extends State<ShellPage> {
   @override
   Widget build(BuildContext context) {
     final runtime = widget.runtime;
+    final layout = WindowLayout.of(context);
+    final rail = layout.sideNavigation;
+    final navigation = XmGlassNavigationBar(
+      vertical: rail,
+      selectedIndex: _selected,
+      onSelected: (index) => setState(() {
+        _selected = index;
+        _visited.add(index);
+      }),
+    );
     final page = Scaffold(
-      extendBody: true,
+      extendBody: !layout.tablet,
       body: SafeArea(
         bottom: false,
         child: IndexedStack(
@@ -234,7 +245,7 @@ class _ShellPageState extends State<ShellPage> {
         child: Center(
           heightFactor: 1,
           child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 980),
+            constraints: BoxConstraints(maxWidth: layout.homeWidth),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
@@ -245,24 +256,33 @@ class _ShellPageState extends State<ShellPage> {
                       return const SizedBox.shrink();
                     }
                     return Padding(
-                      padding: const EdgeInsets.only(
-                        bottom: GlassSpacing.dockGap,
+                      padding: EdgeInsets.only(
+                        bottom: rail ? 0 : GlassSpacing.dockGap,
                       ),
-                      child: PlayerPanel(
-                        key: _playerBar,
-                        runtime: runtime,
-                        onExpand: _openPlayer,
+                      child: LayoutBuilder(
+                        builder: (context, constraints) {
+                          final scale =
+                              MediaQuery.textScalerOf(context).scale(14) / 14;
+                          return PlayerPanel(
+                            key: _playerBar,
+                            miniWindow:
+                                layout.tablet &&
+                                constraints.maxWidth < 600 * scale,
+                            runtime: runtime,
+                            onExpand: _openPlayer,
+                          );
+                        },
                       ),
                     );
                   },
                 ),
-                XmGlassNavigationBar(
-                  selectedIndex: _selected,
-                  onSelected: (index) => setState(() {
-                    _selected = index;
-                    _visited.add(index);
-                  }),
-                ),
+                if (!rail)
+                  ConstrainedBox(
+                    constraints: BoxConstraints(
+                      maxWidth: layout.tablet ? 420 : double.infinity,
+                    ),
+                    child: navigation,
+                  ),
               ],
             ),
           ),
@@ -271,7 +291,28 @@ class _ShellPageState extends State<ShellPage> {
     );
     return PushDrawer(
       key: _drawer,
-      page: page,
+      // Keep the scaffold in the same slot across rotation and split view.
+      page: Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (rail)
+            SafeArea(
+              right: false,
+              minimum: const EdgeInsets.only(left: 16),
+              child: Center(
+                child: SizedBox(
+                  key: const ValueKey('shellNavigationRail'),
+                  width: 84,
+                  height: 226,
+                  child: navigation,
+                ),
+              ),
+            )
+          else
+            const SizedBox.shrink(),
+          Expanded(child: page),
+        ],
+      ),
       drawer: (context) => AccountDrawer(
         runtime: runtime,
         profiles: _profiles,

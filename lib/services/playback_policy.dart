@@ -331,6 +331,10 @@ class PlaybackPolicy {
   double _duration = 0;
   bool _started = false;
   bool _manual = false;
+  double? _manualSeekTarget;
+  double? get manualSeekTarget => _manualSeekTarget;
+  int? _outroAtSeek;
+  int? get outroAtSeek => _outroAtSeek;
   bool _finished = false;
   SleepRequest? _sleepRequest;
   DateTime? _deadline;
@@ -350,7 +354,18 @@ class PlaybackPolicy {
     AppLog.instance.trace(
       "lib/services/playback_policy.dart::PlaybackPolicy._canSkip.get",
     );
-    return !_manual && _duration > 0 && warning == null;
+    return _duration > 0 && warning == null;
+  }
+
+  static bool cloudRestarts(
+    double position,
+    double duration,
+    PlaybackSettings settings,
+  ) {
+    final skip =
+        settings.skipIntroSeconds + settings.skipOutroSeconds < duration;
+    final end = duration - (skip ? settings.skipOutroSeconds : 0);
+    return end > 0 && position > end * 0.95;
   }
 
   double start({
@@ -358,6 +373,8 @@ class PlaybackPolicy {
     double resumePosition = 0,
     required PlaybackSettings settings,
     bool manualReplay = false,
+    double? manualSeekTarget,
+    int? outroAtSeek,
     PlaybackResume? resumeSource,
   }) {
     AppLog.instance.trace(
@@ -367,15 +384,19 @@ class PlaybackPolicy {
     _settings = settings;
     _duration = _knownDuration(duration);
     _started = true;
-    _manual = manualReplay;
+    _manual = manualReplay || manualSeekTarget != null;
+    _manualSeekTarget = manualSeekTarget;
+    _outroAtSeek = manualSeekTarget == null
+        ? null
+        : (outroAtSeek ?? _activeOutro);
     _finished = false;
     var resume = _clamp(resumePosition);
-    final canSkip = _canSkip;
+    final canSkip = !_manual && _canSkip;
     final end = _duration - (canSkip ? settings.skipOutroSeconds : 0);
-    if (!manualReplay && end > 0) {
+    if (!_manual && end > 0) {
       final shouldRestart = switch (resumeSource) {
         PlaybackResume.local => resume >= end,
-        PlaybackResume.cloud => resume > end * 0.95,
+        PlaybackResume.cloud => cloudRestarts(resume, _duration, settings),
         null => false,
       };
       if (shouldRestart) resume = 0;
@@ -385,11 +406,18 @@ class PlaybackPolicy {
         : resume;
   }
 
+  int get _activeOutro =>
+      _duration > 0 && !_canSkip ? 0 : _settings.skipOutroSeconds;
+
   void updateSettings(PlaybackSettings settings) {
     AppLog.instance.trace(
       "lib/services/playback_policy.dart::PlaybackPolicy.updateSettings",
     );
     _settings = settings;
+    // Changing a setting must not retroactively turn a seek into an opt-out.
+    if (_manualSeekTarget != null && _outroAtSeek != null) {
+      _outroAtSeek = min(_outroAtSeek!, _activeOutro);
+    }
   }
 
   /// Applying a new intro setting may advance playback, but never overrides a
@@ -401,6 +429,7 @@ class PlaybackPolicy {
 
     if (!_started ||
         _finished ||
+        _manual ||
         !_canSkip ||
         !position.isFinite ||
         position < 0 ||
@@ -427,11 +456,20 @@ class PlaybackPolicy {
     if (_finished || !allowCompletion) return false;
     final atEnd =
         actualPosition.isFinite && _duration > 0 && actualPosition >= _duration;
+    // Compare the listener's target, not a later playback sample. Explicit
+    // replays and bookmarks retain their original full-chapter behavior.
+    final outroStart = _duration - _settings.skipOutroSeconds;
+    final target = _manualSeekTarget;
     final atOutro =
+        (!_manual ||
+            (target != null &&
+                (_outroAtSeek == 0 ||
+                    target < _duration - (_outroAtSeek ?? 0) ||
+                    target < outroStart))) &&
         _canSkip &&
         _settings.skipOutroSeconds > 0 &&
         actualPosition.isFinite &&
-        actualPosition >= _duration - _settings.skipOutroSeconds;
+        actualPosition >= outroStart;
     if (!completed && !atEnd && !atOutro) return false;
     _finished = true;
     return true;
@@ -443,7 +481,8 @@ class PlaybackPolicy {
     );
 
     _manual = true;
-    return _clamp(position);
+    _outroAtSeek = _activeOutro;
+    return _manualSeekTarget = _clamp(position);
   }
 
   static double _knownDuration(double duration) {

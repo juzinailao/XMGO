@@ -355,7 +355,10 @@ class AutoDownloadService {
         await checkpoint();
         final record = _record(identity, albumId)!;
         final seen = _ids(record['seen']);
-        final pending = _pending(record['pending'], albumId);
+        // Only a successful full catalogue can retire vanished pending entries.
+        final currentIds = tracks.map((track) => track.id).toSet();
+        final pending = _pending(record['pending'], albumId)
+          ..removeWhere((id, _) => !currentIds.contains(id));
         for (final track in tracks) {
           if (!seen.contains(track.id)) pending[track.id] = track;
         }
@@ -372,11 +375,21 @@ class AutoDownloadService {
             return track.toJson();
           }).toList();
         });
+        var unavailable = 0;
         for (final track in pending.values) {
           await checkpoint();
           // Every existing state wins, including cancelled/failed/restored tasks.
           if (!hasTask(identity, track.id)) {
-            await enqueueNew(identity, track, allowed, stop.future);
+            try {
+              await enqueueNew(identity, track, allowed, stop.future);
+            } on XmlyException catch (error) {
+              // Keep this chapter pending while listed. Account, consent and
+              // quota failures still stop the scan before any more admissions.
+              if (error.code != 'content_removed') rethrow;
+              await checkpoint();
+              unavailable++;
+              continue;
+            }
             await checkpoint();
             if (!hasTask(identity, track.id)) {
               throw const XmlyException('auto_not_enqueued', '新声音未加入下载列表');
@@ -405,7 +418,11 @@ class AutoDownloadService {
                 .toList();
           });
         }
-        _errors.remove(key);
+        if (unavailable == 0) {
+          _errors.remove(key);
+        } else {
+          _errors[key] = '有 $unavailable 集暂不可用，已继续检查其他章节';
+        }
       } on _StaleConsent {
         // Never advance a baseline or enqueue after consent has been invalidated.
       } catch (error, stack) {

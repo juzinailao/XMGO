@@ -1,7 +1,7 @@
 name: xmgo
 description: XMGO iOS 音频客户端
 publish_to: none
-version: 0.1.0+7
+version: 0.1.0+10
 environment:
   sdk: '>=3.13.7 <4.0.0'
   flutter: '>=3.47.9'
@@ -36,6 +36,8 @@ flutter:
   uses-material-design: true
   assets:
     - assets/branding/xmgo.png
+    - assets/branding/account-light.png
+    - assets/branding/account-dark.png
     - assets/branding/featured-coast.jpg
     - LICENSE
     - NOTICE

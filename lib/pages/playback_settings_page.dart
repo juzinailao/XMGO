@@ -14,6 +14,9 @@ import '../storage/app_storage.dart';
 import '../services/playback_policy.dart';
 import 'playback_volume_control.dart';
 
+// 0.05× increments from 0.5× to 3× include all of the speed presets.
+const playbackSpeedDivisions = 50;
+
 // Track only this setting's writes, including same-value/ABA updates, so a late
 // declined dialog cannot undo a newer choice for the global or album scope.
 final _listenAndDownloadWrites = Expando<Map<String?, int>>();
@@ -616,7 +619,7 @@ class _PlaybackSettingsPageState extends State<PlaybackSettingsPage> {
           value,
           albumId: widget.albumId,
         );
-        _integerDrafts.remove(key);
+        if (_integerDrafts.remove(key) != null) _integerDraftRevision++;
       } on FormatException catch (error) {
         if (mounted)
           setState(() {
@@ -875,6 +878,9 @@ class _PlaybackSettingsPageState extends State<PlaybackSettingsPage> {
     AppLog.instance.trace(
       "lib/pages/playback_settings_page.dart::_PlaybackSettingsPageState._number",
     );
+    final text = _integerDrafts[key] ?? '$value';
+    final parsed = int.tryParse(text);
+    final valid = parsed != null && parsed >= min && parsed <= max;
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
       child: Column(
@@ -902,13 +908,13 @@ class _PlaybackSettingsPageState extends State<PlaybackSettingsPage> {
               IconButton(
                 tooltip: '$title减少 1 秒',
                 icon: const Icon(Icons.remove_rounded),
-                onPressed: _busy || value <= min
+                onPressed: _busy || !valid || parsed <= min
                     ? null
                     : () {
                         AppLog.instance.trace(
                           "lib/pages/playback_settings_page.dart::_PlaybackSettingsPageState._number.closure#1",
                         );
-                        _save(key, value - 1);
+                        _save(key, parsed - 1);
                       },
               ),
               Expanded(
@@ -916,7 +922,7 @@ class _PlaybackSettingsPageState extends State<PlaybackSettingsPage> {
                   label: title,
                   child: TextFormField(
                     key: ValueKey('$key:$value:$_busy:$_integerDraftRevision'),
-                    initialValue: _integerDrafts[key] ?? '$value',
+                    initialValue: text,
                     enabled: !_busy,
                     textAlign: TextAlign.center,
                     keyboardType: TextInputType.number,
@@ -972,13 +978,13 @@ class _PlaybackSettingsPageState extends State<PlaybackSettingsPage> {
               IconButton(
                 tooltip: '$title增加 1 秒',
                 icon: const Icon(Icons.add_rounded),
-                onPressed: _busy || value >= max
+                onPressed: _busy || !valid || parsed >= max
                     ? null
                     : () {
                         AppLog.instance.trace(
                           "lib/pages/playback_settings_page.dart::_PlaybackSettingsPageState._number.closure#5",
                         );
-                        _save(key, value + 1);
+                        _save(key, parsed + 1);
                       },
               ),
             ],
@@ -992,9 +998,7 @@ class _PlaybackSettingsPageState extends State<PlaybackSettingsPage> {
                   AppTabButton(
                     label: seconds == 0 ? '不跳过' : '$seconds 秒',
                     horizontalPadding: 4,
-                    selected:
-                        (int.tryParse(_integerDrafts[key] ?? '') ?? value) ==
-                        seconds,
+                    selected: parsed == seconds,
                     onPressed: _busy
                         ? null
                         : () {
@@ -1107,19 +1111,22 @@ class _PlaybackSettingsPageState extends State<PlaybackSettingsPage> {
         _historyResult = null;
       });
       try {
-        await widget.runtime.player.retryHistory();
+        final skipped = await widget.runtime.player.retryHistory();
         if (mounted)
           setState(() {
             AppLog.instance.trace(
               "lib/pages/playback_settings_page.dart::_PlaybackSettingsPageState._retryHistory.closure#1.closure#2",
             );
-            _historyResult = '历史同步完成';
+            _historyResult = skipped == 0
+                ? '所有已登录账号的待上传进度已同步'
+                : '已完成同步检查，$skipped 条同章节云端进度较新，已保留云端记录';
           });
       } catch (error, stack) {
         if (!(error is XmlyException &&
                 const {
                   'history_unavailable',
                   'history_interrupted',
+                  'history_pending',
                   'history_unconfirmed',
                   'login_required',
                   'login_expired',
@@ -1144,11 +1151,13 @@ class _PlaybackSettingsPageState extends State<PlaybackSettingsPage> {
             );
 
             final code = error is XmlyException ? error.code : null;
-            if (code != 'history_unavailable' &&
+            if (code != 'history_pending' &&
+                code != 'history_unavailable' &&
                 code != 'history_interrupted') {
               _error = '历史同步失败，进度已保留';
             }
             _historyResult = switch (code) {
+              'history_pending' => '仍有待同步进度，请检查原账号登录状态或稍后重试',
               'history_unconfirmed' => '部分进度未获确认，请稍后手动重试',
               'history_unavailable' => '请先登录并开启历史同步',
               'history_interrupted' => '账号或同步设置已变更，请重新操作',
@@ -1273,7 +1282,7 @@ class _PlaybackSettingsPageState extends State<PlaybackSettingsPage> {
                 ),
                 children: [
                   Padding(
-                    padding: const EdgeInsets.fromLTRB(8, 0, 8, 20),
+                    padding: const EdgeInsets.fromLTRB(8, 0, 8, 16),
                     child: Text(
                       widget.albumId == null
                           ? '对所有专辑生效；专辑可单独设置。'
@@ -1281,8 +1290,15 @@ class _PlaybackSettingsPageState extends State<PlaybackSettingsPage> {
                       style: Theme.of(context).textTheme.bodyMedium,
                     ),
                   ),
-                  if (_busy) const LinearProgressIndicator(),
-                  if (_error != null)
+                  // Keep the lazy list's child indices and scroll anchor stable
+                  // while a slider value is being written.
+                  SizedBox(
+                    height: 4,
+                    child: _busy ? const LinearProgressIndicator() : null,
+                  ),
+                  if (_error == null)
+                    const SizedBox.shrink()
+                  else
                     Padding(
                       padding: const EdgeInsets.symmetric(vertical: 12),
                       child: Text(
@@ -1410,14 +1426,20 @@ class _PlaybackSettingsPageState extends State<PlaybackSettingsPage> {
                         ),
                       ),
                       const SizedBox(height: 12),
-                      _slider('speed', '播放倍速', resolved.speed, 0.5, 3, 25, (
-                        value,
-                      ) {
-                        AppLog.instance.trace(
-                          "lib/pages/playback_settings_page.dart::_PlaybackSettingsPageState.build.closure#1.closure#1",
-                        );
-                        return '${value.toStringAsFixed(2)}×';
-                      }),
+                      _slider(
+                        'speed',
+                        '播放倍速',
+                        resolved.speed,
+                        0.5,
+                        3,
+                        playbackSpeedDivisions,
+                        (value) {
+                          AppLog.instance.trace(
+                            "lib/pages/playback_settings_page.dart::_PlaybackSettingsPageState.build.closure#1.closure#1",
+                          );
+                          return '${value.toStringAsFixed(2)}×';
+                        },
+                      ),
                       const SizedBox(height: 12),
                       _slider(
                         'volume',
@@ -1516,7 +1538,7 @@ class _PlaybackSettingsPageState extends State<PlaybackSettingsPage> {
                           onChanged: _busy ? null : _sync,
                         ),
                         ListTile(
-                          title: const Text('重试进度上传'),
+                          title: const Text('重试所有已登录账号的进度上传'),
                           subtitle: _historyResult == null
                               ? null
                               : Text(_historyResult!),

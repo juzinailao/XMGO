@@ -11,3 +11,10 @@ String absoluteFilePath(String value) {
     p.absolute(Platform.isWindows ? value.replaceAll('/', r'\') : value),
   );
 }
+
+/// The download can disappear or be truncated after its task was completed.
+Future<bool> hasAudioFile(String? path) async {
+  if (path == null || path.isEmpty) return false;
+  final stat = await FileStat.stat(path);
+  return stat.type == FileSystemEntityType.file && stat.size > 0;
+}

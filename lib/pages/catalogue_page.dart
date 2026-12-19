@@ -4,6 +4,8 @@ import 'dart:io';
 import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 
+import '../common/widgets/media_title.dart';
+
 import '../common/widgets/glass_menu.dart';
 
 import '../common/widgets/glass_dialog.dart';
@@ -19,6 +21,7 @@ import '../common/widgets/content_paging.dart';
 import '../common/widgets/logged_network_image.dart';
 import '../common/widgets/app_header.dart';
 import '../common/glass_theme.dart';
+import '../common/window_layout.dart';
 import '../common/widgets/glass_surface.dart';
 import '../common/widgets/app_tab_button.dart';
 import '../common/widgets/local_panel.dart';
@@ -26,6 +29,9 @@ import '../models/xmly_models.dart';
 import '../services/app_log.dart';
 import '../services/app_runtime.dart';
 import '../services/download_service.dart';
+import '../services/file_paths.dart';
+import '../services/listening_history.dart';
+import '../services/playback_policy.dart';
 import 'album_introduction.dart';
 import 'album_action_bar.dart';
 import 'album_similar_section.dart';
@@ -857,8 +863,6 @@ class _DiscoveryPageState extends State<DiscoveryPage>
 
     final colors = Theme.of(context).colorScheme;
     final plays = xmlyPositive(album.raw['play']);
-    final vip = const [1, 2].contains(album.raw['vipType']);
-    final paid = album.raw['is_paid'] == true || album.raw['isPaid'] == true;
     return Material(
       type: MaterialType.transparency,
       child: InkWell(
@@ -916,21 +920,9 @@ class _DiscoveryPageState extends State<DiscoveryPage>
                 ],
               ),
               const SizedBox(height: 10),
-              Text.rich(
-                TextSpan(
-                  children: [
-                    if (vip || paid)
-                      TextSpan(
-                        text: vip ? 'VIP  ' : '付费  ',
-                        style: TextStyle(
-                          color: colors.tertiary,
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    TextSpan(text: album.title),
-                  ],
-                ),
+              MediaTitle(
+                album.title,
+                album: album,
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
@@ -958,7 +950,12 @@ class _DiscoveryPageState extends State<DiscoveryPage>
       key: ValueKey('searchTrack-${track.id}'),
       contentPadding: const EdgeInsets.symmetric(horizontal: 4, vertical: 5),
       leading: narrow ? null : CoverImage(uri: track.coverUrl, size: 48),
-      title: Text(track.title, maxLines: 2, overflow: TextOverflow.ellipsis),
+      title: MediaTitle(
+        track.title,
+        track: track,
+        maxLines: 2,
+        overflow: TextOverflow.ellipsis,
+      ),
       subtitle: Text(
         '${track.album} · ${_duration(track.duration)}',
         maxLines: 1,
@@ -1348,6 +1345,9 @@ class _AlbumPageViewState extends State<AlbumPageView> {
   final _selected = <String, Track>{};
   List<DownloadTask> _observedDownloads = [];
   Set<String> _downloaded = {};
+  // A fresh map invalidates in-flight file checks on album/account changes.
+  // null denotes an ongoing check, false a missing or empty audio file.
+  Map<String, bool?> _offlineFiles = {};
   Object? _observedCache;
   Album? _album;
   List<Track> _visible = [];
@@ -1407,6 +1407,7 @@ class _AlbumPageViewState extends State<AlbumPageView> {
             as Map)['catalogueAscending'] !=
         false;
     widget.runtime.addListener(_runtimeChanged);
+    _observedDownloads = widget.runtime.downloads.tasks;
     _downloaded = _completedTrackIds();
     _restoreCache();
     _loadPage(1, target: widget.initialTrack);
@@ -1454,6 +1455,7 @@ class _AlbumPageViewState extends State<AlbumPageView> {
     _visible = [];
     _complete = null;
     _offline = false;
+    _offlineFiles = {};
     _clearSelection();
     _restoreCache();
     _loadSubscription();
@@ -1512,8 +1514,9 @@ class _AlbumPageViewState extends State<AlbumPageView> {
         _offline = false;
         _clearSelection();
       }
-      if (!listEquals(downloads, _observedDownloads) ||
-          !identical(cached, _observedCache)) {
+      final downloadsChanged = !listEquals(downloads, _observedDownloads);
+      if (downloadsChanged || accountChanged) _offlineFiles = {};
+      if (downloadsChanged || !identical(cached, _observedCache)) {
         _observedDownloads = downloads;
         _observedCache = cached;
         _downloaded = _completedTrackIds();
@@ -1648,7 +1651,9 @@ class _AlbumPageViewState extends State<AlbumPageView> {
     };
   }
 
-  ({double position, int updatedAt})? _savedProgress(String trackId) {
+  ({double position, int updatedAt, bool completed})? _savedProgress(
+    String trackId,
+  ) {
     AppLog.instance.trace(
       "lib/pages/catalogue_page.dart::_AlbumPageViewState._savedProgress",
     );
@@ -1665,63 +1670,225 @@ class _AlbumPageViewState extends State<AlbumPageView> {
         updatedAt is! int ||
         updatedAt < 0)
       return null;
-    return (position: position.toDouble(), updatedAt: updatedAt);
+    return (
+      position: position.toDouble(),
+      updatedAt: updatedAt,
+      completed: entry['completed'] == true,
+    );
   }
 
-  ({Track track, double position, int updatedAt, bool fromCloud})?
-  get _continueRecord {
-    AppLog.instance.trace(
-      "lib/pages/catalogue_page.dart::_AlbumPageViewState._continueRecord.get",
-    );
+  // Cached metadata and queue entries do not imply that an audio file exists.
+  // Keep disk access out of build and verify the chosen file again on tap.
+  Map<String, Track>? _offlineTracks() {
+    if (!_offline) return null;
+    final available = {
+      for (final task in widget.runtime.downloads.tasks)
+        if (task.track.albumId == widget.albumId &&
+            task.state == DownloadState.completed &&
+            task.finalPath != null &&
+            !task.outputMissing &&
+            !task.outputDeleted &&
+            _offlineFiles[task.track.id] != false)
+          task.track.id,
+    };
+    return {
+      for (final track in _cachedTracks())
+        if (available.contains(track.id)) track.id: track,
+    };
+  }
+
+  ListeningRecord? _continueRecord(Map<String, Track>? offlineTracks) {
     final player = widget.runtime.player;
     final current = player.current;
+    final identity = _client.identity;
     if (current != null &&
         current.albumId == widget.albumId &&
-        player.playbackIdentity == _client.identity &&
-        player.sourceKind.isNotEmpty) {
-      return (
-        track: current,
-        position: player.position,
-        updatedAt: DateTime.now().millisecondsSinceEpoch,
+        player.playbackIdentity == identity &&
+        (offlineTracks == null || offlineTracks.containsKey(current.id)) &&
+        player.sourceKind.isNotEmpty &&
+        (player.playing || _savedProgress(current.id)?.completed != true)) {
+      return ListeningRecord(
+        current,
+        player.position,
+        DateTime.now().millisecondsSinceEpoch,
+        identity,
         fromCloud: false,
       );
     }
     final settings = player.effectiveSettings;
-    ({Track track, double position, int updatedAt, bool fromCloud})? latest;
-    if (!settings.disableLocalResume) {
-      for (final track in _knownAlbumTracks.values) {
-        final saved = _savedProgress(track.id);
-        if (saved != null &&
-            (latest == null || saved.updatedAt > latest.updatedAt)) {
-          latest = (
-            track: track,
-            position: saved.position,
-            updatedAt: saved.updatedAt,
-            fromCloud: false,
+    final library = (widget.runtime.storage.state['library'] as Map)[identity];
+    final known = offlineTracks ?? _knownAlbumTracks;
+    var latest = settings.disableLocalResume
+        ? null
+        : ListeningHistory.latestForAlbum(
+            library,
+            identity,
+            widget.albumId,
+            known,
+            onlyKnown: offlineTracks != null,
           );
-        }
-      }
-    }
     final cloud = settings.disableCloudResume ? null : _cloudProgress;
-    if (cloud != null && cloud['album_id'] == widget.albumId) {
-      final updatedAt = ((cloud['updated_at'] as num) * 1000).toInt();
+    if (cloud != null &&
+        cloud['album_id'] == widget.albumId &&
+        (offlineTracks == null ||
+            offlineTracks.containsKey(cloud['track_id']))) {
+      final updatedAt = ((cloud['updated_at'] as num) * 1000).round();
       if (latest == null || updatedAt > latest.updatedAt) {
-        latest = (
-          track: Track.fromApi({
-            'trackId': cloud['track_id'],
-            'albumId': widget.albumId,
-            'title': cloud['title'],
-            'duration': cloud['duration'],
-            'albumTitle': cloud['album_title'],
-            'cover_url': cloud['cover_url'],
-          }),
-          position: (cloud['position'] as num).toDouble(),
-          updatedAt: updatedAt,
+        final remote = Track.fromApi({
+          'trackId': cloud['track_id'],
+          'albumId': widget.albumId,
+          'title': cloud['title'],
+          'duration': cloud['duration'],
+          'albumTitle': cloud['album_title'],
+          'cover_url': cloud['cover_url'],
+        });
+        // History responses may omit the title, duration and catalogue position.
+        final cached =
+            known[remote.id] ??
+            (latest?.track.id == remote.id ? latest?.track : null);
+        final track = cached == null
+            ? remote
+            : Track.fromJson({
+                ...cached.toJson(),
+                if (cached.duration <= 0) 'duration': remote.duration,
+                if (cached.title.isEmpty) 'title': remote.title,
+              });
+        final position = (cloud['position'] as num).toDouble();
+        final end = track.duration > 0 ? track.duration : remote.duration;
+        final settingsMap = widget.runtime.storage.state['settings'] as Map;
+        final albumSettings = PlaybackSettings.resolve(
+          settingsMap['playback'] as Map? ?? const {},
+          (settingsMap['albumOverrides'] as Map?)?[widget.albumId] as Map? ??
+              const {},
+        );
+        final knownCompletion =
+            latest?.track.id == track.id &&
+            latest!.completed &&
+            position >= latest.position;
+
+        latest = ListeningRecord(
+          track,
+          position,
+          updatedAt,
+          identity,
           fromCloud: true,
+          completed:
+              knownCompletion ||
+              PlaybackPolicy.cloudRestarts(position, end, albumSettings),
         );
       }
     }
-    return latest;
+    if (latest == null || !latest.completed) return latest;
+    return _afterCompleted(latest, known.values);
+  }
+
+  // Use catalogue order even when the displayed list is descending.
+  ListeningRecord _afterCompleted(
+    ListeningRecord record,
+    Iterable<Track> tracks,
+  ) {
+    final byNumber = {
+      for (final t in tracks)
+        if (t.albumId == widget.albumId) _trackOrdinal(t): t,
+    };
+    final local = !widget.runtime.player.effectiveSettings.disableLocalResume;
+    while (record.completed) {
+      final n = _trackOrdinal(record.track);
+      if (n == null) break;
+      final next = byNumber[n + 1];
+      if (next == null || next.id == record.track.id) break;
+      final saved = local ? _savedProgress(next.id) : null;
+      record = ListeningRecord(
+        next,
+        saved?.position ?? 0,
+        saved?.updatedAt ?? 0,
+        record.identity,
+        fromCloud: false,
+        completed: saved?.completed == true,
+      );
+    }
+    return record;
+  }
+
+  bool _needsNextPage(ListeningRecord record) =>
+      record.completed &&
+      !_offline &&
+      (_trackOrdinal(record.track) ?? 0) < _catalogueTotal;
+
+  // Resolve missing pages only on tap. Never change the visible page or
+  // treat a failed lookup as a request to replay the completed episode.
+  Future<ListeningRecord> _continueAcrossPages(
+    ListeningRecord record,
+    XmlyClient client,
+    bool Function() active,
+  ) async {
+    final albumId = widget.albumId;
+    const missing = XmlyException(
+      'track_position_missing',
+      '暂时无法定位下一集，请刷新专辑后重试',
+    );
+    Future<AlbumPage> read(int page, {bool ascending = true}) async {
+      final result = await client.album(
+        albumId,
+        page: page,
+        pageSize: _pageSize,
+        ascending: ascending,
+      );
+      if (!active() || _offline)
+        throw const XmlyException('request_cancelled', '请求已取消');
+      if (result.album.id != albumId ||
+          result.page != page ||
+          result.total != _catalogueTotal)
+        throw missing;
+      return result;
+    }
+
+    if (record.track.officialPosition == null) {
+      AlbumPage page;
+      try {
+        page = await locateCatalogueTarget(
+          client: client,
+          albumId: albumId,
+          target: record.track,
+          ascending: true,
+          isCurrent: active,
+        );
+      } on XmlyException catch (error) {
+        // A cloud row may lack both an ordinal and a provider location hint.
+        // Check just the adjacent page and require an exact chapter ID.
+        if (!active() ||
+            error.code != 'track_position_missing' ||
+            _page * _pageSize >= _catalogueTotal)
+          rethrow;
+        page = await read(_page + 1, ascending: _ascending);
+      }
+      if (!active() ||
+          _offline ||
+          page.total != _catalogueTotal ||
+          !cataloguePageContainsTarget(page, albumId, record.track.id))
+        throw missing;
+      final anchor = page.tracks.firstWhere((t) => t.id == record.track.id);
+      if (_trackOrdinal(anchor) == null) throw missing;
+      record = _afterCompleted(
+        ListeningRecord(
+          anchor,
+          record.position,
+          record.updatedAt,
+          record.identity,
+          fromCloud: record.fromCloud,
+          completed: true,
+        ),
+        page.tracks,
+      );
+    }
+    while (_needsNextPage(record)) {
+      final number = _trackOrdinal(record.track)!;
+      final page = await read(number ~/ _pageSize + 1);
+      final next = _afterCompleted(record, page.tracks);
+      if (identical(next, record)) throw missing;
+      record = next;
+    }
+    return record;
   }
 
   String? get _suggestedTrackId {
@@ -1763,45 +1930,72 @@ class _AlbumPageViewState extends State<AlbumPageView> {
     });
     try {
       final currentPlayer = widget.runtime.player;
-      if ((currentPlayer.current?.albumId != albumId ||
+      if (!_offline &&
+          (currentPlayer.current?.albumId != albumId ||
               currentPlayer.playbackIdentity != client.identity ||
               currentPlayer.sourceKind.isEmpty) &&
           !currentPlayer.effectiveSettings.disableCloudResume) {
         await _historyRead;
         if (!active()) return;
       }
-      final record = _continueRecord;
+      final offlineTracks = _offlineTracks();
+      var record = _continueRecord(offlineTracks);
+      if (record != null && _needsNextPage(record)) {
+        final playback = currentPlayer.playbackEpoch;
+        bool currentRequest() =>
+            active() && !_offline && playback == currentPlayer.playbackEpoch;
+        record = await _continueAcrossPages(record, client, currentRequest);
+        if (!currentRequest()) return;
+      }
+      if (offlineTracks != null) {
+        if (offlineTracks.isEmpty) return;
+        final candidate = record?.track ?? offlineTracks.values.first;
+        final files = _offlineFiles;
+        final task = await _localDownload(candidate);
+        if (!mounted ||
+            !active() ||
+            !_offline ||
+            !identical(files, _offlineFiles))
+          return;
+        if (task == null) {
+          // A file removed after the button was painted must not silently
+          // redirect this tap to a different episode.
+          files[candidate.id] = false;
+          ScaffoldMessenger.of(
+            context,
+          ).showSnackBar(const SnackBar(content: Text('该章节文件已不可用，已更新离线播放选项')));
+          return;
+        }
+      }
       final player = widget.runtime.player;
       if (record != null &&
           player.current?.id == record.track.id &&
           player.playbackIdentity == client.identity &&
+          (offlineTracks == null ||
+              player.sourceKind == 'local' ||
+              player.playing) &&
           player.sourceKind.isNotEmpty) {
         if (!player.playing) await player.resume();
         return;
       }
-      Track? track = record?.track;
+      Track? track = record?.track ?? offlineTracks?.values.first;
       final suggested = _suggestedTrackId;
       if (track == null && suggested != null) {
         track =
             _knownAlbumTracks['xmly:$suggested'] ??
-            (_offline ? null : await client.track(suggested));
+            await client.track(suggested);
       }
       if (!active()) return;
       if (track == null) {
-        if (_offline) {
-          final tracks = _cachedTracks();
-          if (tracks.isNotEmpty) track = tracks.first;
-        } else {
-          final first = await client.album(
-            albumId,
-            page: 1,
-            pageSize: _pageSize,
-            ascending: true,
-          );
-          if (first.tracks.isNotEmpty) track = first.tracks.first;
-        }
+        final first = await client.album(
+          albumId,
+          page: 1,
+          pageSize: _pageSize,
+          ascending: true,
+        );
+        if (first.tracks.isNotEmpty) track = first.tracks.first;
       }
-      if (!active()) return;
+      if (!active() || _offline != (offlineTracks != null)) return;
       if (track == null)
         throw const XmlyException('missing_track', '专辑暂无可播放的节目');
       if (_offline) {
@@ -1821,6 +2015,7 @@ class _AlbumPageViewState extends State<AlbumPageView> {
           track.id,
           track: track,
           accountIdentity: client.identity,
+          allowOfflineHistory: record != null,
           historyProgress: record == null
               ? null
               : (
@@ -1855,6 +2050,23 @@ class _AlbumPageViewState extends State<AlbumPageView> {
     }
   }
 
+  bool _checkingOfflineTrack(Track track) {
+    final files = _offlineFiles;
+    if (!files.containsKey(track.id)) {
+      files[track.id] = null;
+      // Defer I/O until after building. Check the proposed chapter only,
+      // then let the same selection logic choose a fallback if needed.
+      scheduleMicrotask(() async {
+        if (!mounted || !identical(files, _offlineFiles)) return;
+        final task = await _localDownload(track);
+        if (!mounted || !identical(files, _offlineFiles)) return;
+        files[track.id] = task != null;
+        _actionsChanged();
+      });
+    }
+    return files[track.id] == null;
+  }
+
   Widget _footer() {
     AppLog.instance.trace(
       "lib/pages/catalogue_page.dart::_AlbumPageViewState._footer",
@@ -1865,7 +2077,13 @@ class _AlbumPageViewState extends State<AlbumPageView> {
         AppLog.instance.trace(
           "lib/pages/catalogue_page.dart::_AlbumPageViewState._footer.closure#1",
         );
-        final record = _continueRecord;
+        final offlineTracks = _offlineTracks();
+        final unavailable = offlineTracks?.isEmpty == true;
+        final record = _continueRecord(offlineTracks);
+        final checking =
+            offlineTracks != null &&
+            offlineTracks.isNotEmpty &&
+            _checkingOfflineTrack(record?.track ?? offlineTracks.values.first);
         final title = record?.track.title ?? '';
         return AlbumActionBar(
           subscribed: _subscribed,
@@ -1873,14 +2091,24 @@ class _AlbumPageViewState extends State<AlbumPageView> {
           subscriptionError: _subscriptionError,
           onSubscribe: _changeSubscription,
           playBusy: _continueBusy,
-          playLabel: record == null
+          playLabel: checking
+              ? '检查离线章节'
+              : unavailable
+              ? '暂无离线章节'
+              : record == null
               ? _suggestedTrackId == null
                     ? '开始播放'
                     : '播放'
+              : _needsNextPage(record)
+              ? '续播下一集'
+              : record.completed
+              ? (title.isEmpty ? '重新播放' : '重播 · $title')
               : title.isEmpty
               ? '续播'
               : '续播 · $title',
-          onPlay: _album == null ? null : _continuePlayback,
+          onPlay: _album == null || unavailable || checking
+              ? null
+              : _continuePlayback,
         );
       },
     );
@@ -2368,8 +2596,7 @@ class _AlbumPageViewState extends State<AlbumPageView> {
           );
     });
     for (final task in tasks) {
-      if (task.finalPath != null && await File(task.finalPath!).exists())
-        return task;
+      if (await hasAudioFile(task.finalPath)) return task;
     }
     return null;
   }
@@ -3366,6 +3593,7 @@ class _AlbumPageViewState extends State<AlbumPageView> {
         final identity = widget.runtime.accounts.primaryAccountId;
         if (identity != null) _autoDownload(identity);
       case 'refresh':
+        _offlineFiles = {};
         _offline = false;
         _complete = null;
         _loadPage(1);
@@ -3586,8 +3814,10 @@ class _AlbumPageViewState extends State<AlbumPageView> {
     final title = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(
+        MediaTitle(
           album.title,
+          album: album,
+          albumInfo: _albumData,
           maxLines: 2,
           overflow: TextOverflow.ellipsis,
           style: TextStyle(
@@ -3965,7 +4195,10 @@ class _AlbumPageViewState extends State<AlbumPageView> {
     final date = _trackDate(track.raw['date']);
     final metadata = <String>[
       if (progress != null && progress > 0)
-        track.duration > 0 && progress >= track.duration - 1
+        (saved?.completed == true &&
+                    (!current || !player.playing) &&
+                    remoteUpdated <= saved!.updatedAt) ||
+                (track.duration > 0 && progress >= track.duration - 1)
             ? '已听完'
             : track.duration > progress
             ? '剩${_duration(track.duration - progress)}'
@@ -4015,8 +4248,9 @@ class _AlbumPageViewState extends State<AlbumPageView> {
                 ),
               ),
             ),
-      title: Text(
+      title: MediaTitle(
         track.title,
+        track: track,
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
         style: const TextStyle(fontSize: 15),
@@ -4292,7 +4526,11 @@ class _AlbumPageViewState extends State<AlbumPageView> {
         );
         final landscape =
             MediaQuery.orientationOf(context) == Orientation.landscape;
-        final wide = constraints.maxWidth >= 720 && landscape;
+        final wide = WindowLayout.of(context).tablet
+            ? constraints.maxWidth >= 760 &&
+                  constraints.maxWidth >=
+                      320 + MediaQuery.textScalerOf(context).scale(400)
+            : constraints.maxWidth >= 720 && landscape;
         final poster = !landscape && _posterUrl != null;
         final album = _album;
         return Scaffold(

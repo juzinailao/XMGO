@@ -155,6 +155,7 @@ class SystemMediaService extends BaseAudioHandler {
   String? _commandError, _nativeError;
   int _publishedAt = -1000;
   int _commandRecoveryRevision = 0;
+  int? _commandErrorEpoch;
 
   static Duration _seconds(double seconds) {
     AppLog.instance.trace(
@@ -282,10 +283,12 @@ class SystemMediaService extends BaseAudioHandler {
       _everActive = true;
     }
     if (_commandError != null &&
-        !_player.loading &&
-        hasSource &&
-        _player.error == null &&
-        _player.playbackRecoveryRevision != _commandRecoveryRevision) {
+        (_commandErrorEpoch != _player.playbackEpoch ||
+            (!_player.loading &&
+                hasSource &&
+                _player.error == null &&
+                _player.playbackRecoveryRevision !=
+                    _commandRecoveryRevision))) {
       _commandError = null;
     }
     final error = _nativeError ?? _commandError ?? _player.error;
@@ -421,6 +424,7 @@ class SystemMediaService extends BaseAudioHandler {
         actionFailed = true;
         if (!_closed) {
           _commandError = _player.error ?? '系统播放操作失败，请在应用内重试';
+          _commandErrorEpoch = _player.playbackEpoch;
           _commandRecoveryRevision = _player.playbackRecoveryRevision;
           _report(failure, stack, _commandError!);
         }

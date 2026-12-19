@@ -261,6 +261,7 @@ class _BackupPageState extends State<BackupPage> {
         if (selected == null || !_operationActive) return;
         replacements[oldRoot] = selected;
       }
+      var replaceQueue = false;
       final accepted = await _confirm(
         '恢复备份',
         Column(
@@ -272,6 +273,16 @@ class _BackupPageState extends State<BackupPage> {
                 padding: const EdgeInsets.only(bottom: 8),
                 child: Text('• $line'),
               ),
+            if (draft.hasQueue)
+              StatefulBuilder(
+                builder: (context, update) => CheckboxListTile(
+                  contentPadding: EdgeInsets.zero,
+                  value: replaceQueue,
+                  title: const Text('用备份中的播放队列覆盖本机已有队列'),
+                  onChanged: (value) =>
+                      update(() => replaceQueue = value ?? false),
+                ),
+              ),
             for (final replacement in replacements.entries)
               Text('${replacement.key}\n→ ${replacement.value}\n'),
             const Text('取消不会修改现有资料。恢复后不会自动播放或开始下载。'),
@@ -281,7 +292,11 @@ class _BackupPageState extends State<BackupPage> {
       );
       if (!accepted || !_operationActive) return;
       try {
-        await widget.runtime.restoreBackup(draft, relocatedRoots: replacements);
+        await widget.runtime.restoreBackup(
+          draft,
+          relocatedRoots: replacements,
+          replaceQueue: replaceQueue,
+        );
       } catch (_) {
         if (!widget.runtime.restoreNeedsReload) rethrow;
         if (mounted)

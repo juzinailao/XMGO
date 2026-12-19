@@ -17,6 +17,7 @@ class AudioSnapshot {
     this.failure,
     this.stackTrace,
     this.failureRecorded = false,
+    this.retryInPlace = false,
   });
   final int epoch;
   final bool playing, buffering, completed;
@@ -25,6 +26,10 @@ class AudioSnapshot {
   final Object? failure;
   final StackTrace? stackTrace;
   final bool failureRecorded;
+
+  /// An error reports an already stopped driver. Only an audio session
+  /// activation failure can reuse the current item on the next play request.
+  final bool retryInPlace;
 }
 
 /// The only sound-device boundary. Tests implement this with recorded commands.
@@ -36,7 +41,7 @@ abstract class AudioDriver {
     double startPosition = 0,
     double expectedDuration = 0,
   });
-  Future<void> play();
+  Future<void> play({required bool userInitiated});
   Future<void> pause();
   Future<void> stop();
   Future<void> seek(double seconds);
@@ -88,6 +93,7 @@ class IosAudioDriver implements AudioDriver {
       position: (state['position'] as num).toDouble(),
       duration: (state['duration'] as num).toDouble(),
       error: state['error'] as String?,
+      retryInPlace: state['retryInPlace'] == true,
     );
   });
 
@@ -108,7 +114,8 @@ class IosAudioDriver implements AudioDriver {
   }
 
   @override
-  Future<void> play() => _commands.invokeMethod<void>('play');
+  Future<void> play({required bool userInitiated}) =>
+      _commands.invokeMethod<void>('play', userInitiated);
 
   @override
   Future<void> pause() => _commands.invokeMethod<void>('pause');

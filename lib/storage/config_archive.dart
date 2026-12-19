@@ -38,6 +38,7 @@ class ArchiveImport {
     this._payload,
     this._owner,
     this.sameOrigin,
+    this.hasQueue,
     List<String> summary,
     Iterable<String> missingDirectories,
   ) : summary = List.unmodifiable(summary),
@@ -47,6 +48,7 @@ class ArchiveImport {
   final String _payload;
   final ConfigArchive _owner;
   final bool sameOrigin;
+  final bool hasQueue;
   final List<String> summary;
   final List<String> missingDirectories;
 }
@@ -296,16 +298,25 @@ class ConfigArchive {
     await roots(payload);
     checkCancelled();
     final sameOrigin = payload['meta.json']['origin'] == _origin;
+    final queue =
+        account?['queue'] ?? (payload['library.json'] as Map?)?['queue'];
+    final hasQueue =
+        queue is Map && (queue['tracks'] as List?)?.isNotEmpty == true;
     final summary = <String>[
       if (payload.containsKey('setting.json')) '替换应用设置',
-      if (payload.containsKey('library.json')) '替换本地书签',
+      if (payload.containsKey('library.json'))
+        '替换本地书签。按账号和章节合并收听历史与进度，保留最近一次收听，每个账号最多 5000 条',
       if (account != null)
         '合并 ${(account['accounts'] as List).length} 个账号及账本，未完成任务保持暂停',
       if (account?['downloads'] != null && sameOrigin) '保留本机仍存在的已完成音频关联',
       if (account != null) '现有未确认扣时和已确认收据不会删除',
       if (account?['downloads'] != null ||
           (payload['library.json'] as Map?)?['downloads'] != null)
-        '恢复下载记录及整专辑分页进度，未完成任务保持暂停并需重新确认',
+        '合并下载记录与整专辑分页进度，保留本机已有任务，导入的未完成任务需重新确认',
+      if (hasQueue)
+        '本机播放队列为空时自动恢复备份队列，已有队列默认保留'
+      else if (queue != null)
+        '备份中的播放队列为空，保留本机播放队列',
       if (account != null && !sameOrigin) '其他资料目录的下载收据仅作历史，不抵扣新下载',
       if ((payload['setting.json'] as Map?)?.containsKey('autoDownloads') ==
           true)
@@ -316,6 +327,7 @@ class ConfigArchive {
       jsonEncode(payload),
       this,
       sameOrigin,
+      hasQueue,
       summary,
       missing,
     );
@@ -323,6 +335,7 @@ class ConfigArchive {
 
   Future<void> restore(
     ArchiveImport draft, {
+    bool replaceQueue = false,
     Map<String, String> relocatedRoots = const {},
   }) async {
     AppLog.instance.trace(
@@ -400,7 +413,8 @@ class ConfigArchive {
       primaryAccountId: account?['primaryAccountId'] as String?,
       downloads: downloads,
       downloadAlbums: albumJobs,
-      queue: queue,
+      queue: draft.hasQueue ? queue : null,
+      replaceQueue: replaceQueue,
       sameOrigin: draft.sameOrigin,
     );
   }

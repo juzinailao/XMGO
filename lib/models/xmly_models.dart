@@ -75,6 +75,72 @@ bool? _flag(Object? value) {
   return value is bool ? value : null;
 }
 
+// Display metadata only. Never use these hints to grant playback or downloads.
+enum MediaPrice {
+  vip('VIP'),
+  paid('付费'),
+  free('免费');
+
+  const MediaPrice(this.label);
+  final String label;
+
+  static bool? _hint(Object? value) => switch (value) {
+    true || 1 || '1' || 'true' => true,
+    false || 0 || '0' || 'false' => false,
+    _ => null,
+  };
+
+  // Carry only public pricing flags through reduced catalogue/cache rows.
+  static Map<String, dynamic> fields(Map raw, {bool? paid}) => {
+    if (int.tryParse('${raw['vipType']}') case final int type
+        when type == 1 || type == 2)
+      'vipType': type,
+    // Mobile album details omit the search result's vipType. Use only
+    // the observed alternative, never override an explicit search type.
+    if (raw['vipType'] == null &&
+        (raw['vipFreeType'] == 1 || raw['vipFreeType'] == '1'))
+      'vipFreeType': 1,
+    if (raw['vipType'] == null &&
+        raw['vipFreeType'] == null &&
+        raw['albumVipBadge'] == true)
+      'albumVipBadge': true,
+    if (paid ?? _hint(raw['is_paid'] ?? raw['isPaid']) case final bool value)
+      'isPaid': value,
+    if (_hint(raw['is_free'] ?? raw['isFree']) case final bool value)
+      'isFree': value,
+  };
+
+  static MediaPrice? from(Map raw, {bool chapter = false, bool? paid}) {
+    final flags = fields(raw, paid: paid);
+    if (chapter && (flags['isFree'] == true || flags['isPaid'] == false))
+      return free;
+    if (flags.containsKey('vipType')) return vip;
+    if (flags['isFree'] == true) return free;
+    if (flags['isPaid'] == true &&
+        (flags['vipFreeType'] == 1 ||
+            (chapter && flags['albumVipBadge'] == true)))
+      return vip;
+    if (flags['isPaid'] == true) return MediaPrice.paid;
+    if (flags['isPaid'] == false) return free;
+    return null;
+  }
+
+  // Free sample chapters can also have isPaid=true. Only inherit a badge
+  // on confirmed non-free rows that have no chapter-specific VIP type.
+  static bool inheritsVip(Map row, Album? album) {
+    if (album == null ||
+        row['vipType'] != null ||
+        row['vipFreeType'] != null ||
+        _hint(row['is_paid'] ?? row['isPaid']) != true ||
+        _hint(row['is_free'] ?? row['isFree']) != false)
+      return false;
+    final id = row['album_id'] ?? row['albumId'];
+    if (id != null && '$id' != album.id && '$id' != 'xmly:${album.id}')
+      return false;
+    return from(album.raw) == vip;
+  }
+}
+
 Map<String, dynamic> _publicRaw(Map<String, dynamic> raw) {
   AppLog.instance.trace("lib/models/xmly_models.dart::_publicRaw");
 
@@ -103,6 +169,7 @@ Map<String, dynamic> _publicRaw(Map<String, dynamic> raw) {
     'canDownload',
     'isDownloadable',
     'is_free',
+    'isFree',
     'sample_duration',
     'isNoCopyright',
     'intro',
@@ -119,6 +186,8 @@ Map<String, dynamic> _publicRaw(Map<String, dynamic> raw) {
     'likes',
     'play',
     'vipType',
+    'vipFreeType',
+    'albumVipBadge',
     'total',
     'year',
     'date',
@@ -458,6 +527,7 @@ class Track {
       intro: _text(value['intro']),
       raw: {
         ...value,
+        if (MediaPrice.inheritsVip(value, album)) 'albumVipBadge': true,
         if (value['isAuthorized'] == null && authorized != null)
           'isAuthorized': authorized,
         if (value['play'] == null && playtimes is int && playtimes >= 0)
@@ -520,8 +590,10 @@ class PlaybackQueue {
     this.albumPage,
     this.albumTotal,
     int? albumPageSize,
+    Set<String> albumSkips = const {},
     Map<String, String> accountIdentities = const {},
   }) : source = source ?? (sourceAlbumId.isEmpty ? 'custom' : 'album'),
+       albumSkips = Set.unmodifiable(albumSkips),
        accountIdentities = Map.unmodifiable(accountIdentities),
        albumPageSize = albumPage == null
            ? albumPageSize
@@ -555,6 +627,15 @@ class PlaybackQueue {
                 albumTotal! < 0))) {
       throw const FormatException('播放队列分页损坏');
     }
+    if (albumSkips.isNotEmpty &&
+        (this.source != 'album' ||
+            albumSkips.length > xmlyMaxQueueTracks ||
+            !tracks.any((track) => !albumSkips.contains(track.id)) ||
+            albumSkips.any(
+              (id) => !RegExp(r'^xmly:[1-9][0-9]{0,18}$').hasMatch(id),
+            ))) {
+      throw const FormatException('播放队列分页记录损坏');
+    }
     final ids = <String>{};
     for (final track in tracks) {
       if (!ids.add(track.id) ||
@@ -572,6 +653,7 @@ class PlaybackQueue {
   }
   PlaybackQueue._empty({this.needsRepair = false})
     : tracks = const [],
+      albumSkips = const {},
       accountIdentities = const {},
       cursor = -1,
       sourceAlbumId = '',
@@ -582,6 +664,9 @@ class PlaybackQueue {
     AppLog.instance.trace("lib/models/xmly_models.dart::PlaybackQueue._empty");
   }
 
+  // Omit these IDs from natural page results. An ID still in tracks was
+  // inserted ahead of its page; an absent ID was removed by the listener.
+  final Set<String> albumSkips;
   final List<Track> tracks;
   final Map<String, String> accountIdentities;
   final int cursor;
@@ -628,6 +713,12 @@ class PlaybackQueue {
     if (value.containsKey('albumPageSize') && size is! int) {
       throw const FormatException('播放队列分页损坏');
     }
+    final skips = value['albumSkips'] ?? const [];
+    if (skips is! List ||
+        skips.length > xmlyMaxQueueTracks ||
+        skips.any((id) => id is! String)) {
+      throw const FormatException('播放队列分页记录损坏');
+    }
     final restored = <Track>[];
     for (final item in tracks) {
       if (item is! Map) throw const FormatException('播放队列损坏');
@@ -635,6 +726,7 @@ class PlaybackQueue {
     }
     return PlaybackQueue(
       tracks: restored,
+      albumSkips: Set<String>.from(skips),
       cursor: cursor,
       sourceAlbumId: album,
       source: source as String?,
@@ -663,6 +755,7 @@ class PlaybackQueue {
             'source': source,
             if (accountIdentities.isNotEmpty)
               'accountIdentities': accountIdentities,
+            if (albumSkips.isNotEmpty) 'albumSkips': albumSkips.toList(),
             if (albumPage != null) 'albumPage': albumPage,
             if (albumTotal != null) 'albumTotal': albumTotal,
             if (albumPageSize != null) 'albumPageSize': albumPageSize,

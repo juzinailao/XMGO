@@ -41,11 +41,15 @@ enum SettingsDestination {
     required AccountProfiles profiles,
   }) => MaterialPageRoute<void>(
     settings: RouteSettings(name: '/settings/$name'),
-    builder: (context) => Scaffold(
-      extendBodyBehindAppBar: true,
-      appBar: AppHeader(title: AdaptiveText(label)),
-      body: XmGlassPageBody(child: _detail(appearance, runtime, profiles)),
-    ),
+    builder: (context) => this == account
+        ? _detail(appearance, runtime, profiles)
+        : Scaffold(
+            extendBodyBehindAppBar: true,
+            appBar: AppHeader(title: AdaptiveText(label)),
+            body: XmGlassPageBody(
+              child: _detail(appearance, runtime, profiles),
+            ),
+          ),
   );
 
   Widget _detail(

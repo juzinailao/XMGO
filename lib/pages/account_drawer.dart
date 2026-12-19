@@ -1,51 +1,16 @@
 import 'package:flutter/material.dart';
 
-import '../api/xmly_profile.dart';
+import '../common/widgets/account_avatar.dart';
 import '../common/glass_theme.dart';
 
 import '../common/widgets/glass_surface.dart';
-import '../common/widgets/logged_network_image.dart';
 import '../models/xmly_models.dart';
 import '../services/account_profiles.dart';
 import '../services/app_runtime.dart';
 import 'settings_page.dart';
+import 'account_page.dart' show openAccountLogin;
 
-class AccountAvatar extends StatelessWidget {
-  const AccountAvatar({required this.signedIn, this.profile, super.key});
-
-  final bool signedIn;
-  final PublicProfile? profile;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
-    final name = profile?.nickname;
-    final placeholder = name == null || name.isEmpty
-        ? Icon(
-            signedIn ? Icons.person_outline_rounded : Icons.graphic_eq_rounded,
-          )
-        : Text(
-            name.characters.first,
-            style: const TextStyle(fontWeight: FontWeight.w700),
-          );
-    final uri = profile?.avatarUrl;
-    return CircleAvatar(
-      backgroundColor: signedIn ? colors.surfaceContainerHigh : colors.primary,
-      foregroundColor: signedIn ? colors.primary : colors.onPrimary,
-      child: uri == null || !signedIn
-          ? placeholder
-          : ClipOval(
-              child: SizedBox.expand(
-                child: Image(
-                  image: LoggedNetworkImage(uri.toString()),
-                  fit: BoxFit.cover,
-                  errorBuilder: (_, _, _) => Center(child: placeholder),
-                ),
-              ),
-            ),
-    );
-  }
-}
+export '../common/widgets/account_avatar.dart';
 
 class AccountDrawer extends StatefulWidget {
   const AccountDrawer({
@@ -260,12 +225,17 @@ class _AccountDrawerState extends State<AccountDrawer> {
                     children: [
                       if (primary != null)
                         _group('账号与听时', [
-                          _link(
-                            Icons.add_circle_outline,
-                            '添加账号',
-                            () =>
-                                widget.onSettings(SettingsDestination.account),
-                          ),
+                          _link(Icons.add_circle_outline, '添加账号', () async {
+                            final runtime = widget.runtime;
+                            if (await openAccountLogin(
+                                  context,
+                                  runtime.accounts,
+                                ) &&
+                                mounted) {
+                              widget.profiles.refresh();
+                              runtime.changed();
+                            }
+                          }),
                           if (ids.length > 1) ...[
                             _link(
                               Icons.swap_horiz_rounded,

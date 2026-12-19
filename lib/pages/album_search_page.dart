@@ -2,6 +2,8 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../common/widgets/media_title.dart';
+
 import '../common/widgets/glass_menu.dart';
 
 import '../api/xmly_client.dart';
@@ -490,8 +492,9 @@ class _AlbumSearchPageState extends State<AlbumSearchPage> {
                       children: [
                         Expanded(
                           flex: 4,
-                          child: Text(
+                          child: MediaTitle(
                             track.title,
+                            track: track,
                             maxLines: 2,
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(fontSize: 17),

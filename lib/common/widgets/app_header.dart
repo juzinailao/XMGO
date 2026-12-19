@@ -9,6 +9,7 @@ class AppHeader extends StatelessWidget implements PreferredSizeWidget {
     required this.title,
     this.leading,
     this.actions,
+    this.actionsPadding = const EdgeInsetsDirectional.only(end: 10),
     this.automaticallyImplyLeading = true,
     this.centerTitle,
     this.toolbarHeight = kToolbarHeight,
@@ -18,6 +19,7 @@ class AppHeader extends StatelessWidget implements PreferredSizeWidget {
   final Widget title;
   final Widget? leading;
   final List<Widget>? actions;
+  final EdgeInsetsGeometry actionsPadding;
   final bool automaticallyImplyLeading;
   final bool? centerTitle;
   final double toolbarHeight;
@@ -39,7 +41,7 @@ class AppHeader extends StatelessWidget implements PreferredSizeWidget {
       systemOverlayStyle: theme.brightness == Brightness.dark
           ? SystemUiOverlayStyle.light
           : SystemUiOverlayStyle.dark,
-      actionsPadding: const EdgeInsetsDirectional.only(end: 10),
+      actionsPadding: actionsPadding,
       flexibleSpace: const SafeArea(
         bottom: false,
         child: Padding(

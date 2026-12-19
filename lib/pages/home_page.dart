@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../common/glass_theme.dart';
+import '../common/window_layout.dart';
 import '../common/widgets/app_scrollbar.dart';
 import '../api/xmly_experience.dart';
 import '../api/xmly_client.dart';
@@ -443,7 +444,9 @@ class _HomePageState extends State<HomePage> {
     final colors = Theme.of(context).colorScheme;
     return Center(
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 980),
+        constraints: BoxConstraints(
+          maxWidth: WindowLayout.of(context).homeWidth,
+        ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -700,6 +703,50 @@ class _HomeFeedState extends State<_HomeFeed> {
     super.dispose();
   }
 
+  Widget _highlights(HomeSection? featured) {
+    final recent = HomeRecentSection(
+      client: widget.client,
+      categoryId: widget.categoryId,
+      onOpenAlbum: widget.onOpenAlbum,
+      onMore: widget.onRecent,
+    );
+    if (featured == null) return recent;
+    final card = HomeFeaturedCard(
+      section: featured,
+      onOpen: widget.busy
+          ? null
+          : () {
+              Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => HomeSectionPage(
+                    section: featured,
+                    onOpenAlbum: widget.onOpenAlbum,
+                  ),
+                ),
+              );
+            },
+    );
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final width = constraints.maxWidth;
+        final pair =
+            WindowLayout.of(context).tablet &&
+            width >= 680 &&
+            width >= 640 * MediaQuery.textScalerOf(context).scale(16) / 16;
+        final column = pair ? (width - 24) / 2 : width;
+        // Keep the recent request mounted when the window changes size.
+        return Wrap(
+          spacing: 24,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            SizedBox(width: column, child: card),
+            SizedBox(width: column, child: recent),
+          ],
+        );
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     AppLog.instance.trace("lib/pages/home_page.dart::_HomeFeedState.build");
@@ -729,33 +776,8 @@ class _HomeFeedState extends State<_HomeFeed> {
               sliver: SliverMainAxisGroup(
                 slivers: [
                   SliverToBoxAdapter(child: widget.resume),
-                  if (featured != null)
-                    SliverToBoxAdapter(
-                      child: HomeFeaturedCard(
-                        section: featured,
-                        onOpen: widget.busy
-                            ? null
-                            : () {
-                                Navigator.of(context).push(
-                                  MaterialPageRoute<void>(
-                                    builder: (_) => HomeSectionPage(
-                                      section: featured,
-                                      onOpenAlbum: widget.onOpenAlbum,
-                                    ),
-                                  ),
-                                );
-                              },
-                      ),
-                    ),
                   if (widget.content != null)
-                    SliverToBoxAdapter(
-                      child: HomeRecentSection(
-                        client: widget.client,
-                        categoryId: widget.categoryId,
-                        onOpenAlbum: widget.onOpenAlbum,
-                        onMore: widget.onRecent,
-                      ),
-                    ),
+                    SliverToBoxAdapter(child: _highlights(featured)),
                   if (widget.error != null)
                     SliverToBoxAdapter(
                       child: Center(

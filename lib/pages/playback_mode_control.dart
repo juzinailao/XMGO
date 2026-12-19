@@ -32,7 +32,12 @@ IconData playbackModeIcon(String mode) {
 }
 
 class PlaybackModeButton extends StatefulWidget {
-  const PlaybackModeButton({required this.runtime, super.key});
+  const PlaybackModeButton({
+    required this.runtime,
+    this.showLabel = false,
+    super.key,
+  });
+  final bool showLabel;
   final AppRuntime runtime;
 
   @override
@@ -129,23 +134,32 @@ class _PlaybackModeButtonState extends State<PlaybackModeButton> {
             AppLog.instance.trace(
               "lib/pages/playback_mode_control.dart::_PlaybackModeButtonState.build.closure#1.closure#2",
             );
+            void toggle() =>
+                controller.isOpen ? controller.close() : controller.open();
+            final label = playbackModeLabel(mode);
+            if (widget.showLabel) {
+              return TextButton(
+                key: const ValueKey('playbackModeMenu'),
+                onPressed: _saving ? null : toggle,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(playbackModeIcon(mode), size: 20),
+                    const SizedBox(width: 4),
+                    Text(label),
+                    const Icon(Icons.expand_more_rounded, size: 16),
+                  ],
+                ),
+              );
+            }
             return IconButton(
               key: const ValueKey('playbackModeMenu'),
-              tooltip: playbackModeLabel(mode),
+              tooltip: label,
               icon: Icon(
                 playbackModeIcon(mode),
                 color: mode == 'off' ? null : colors.primary,
               ),
-              onPressed: _saving
-                  ? null
-                  : () {
-                      AppLog.instance.trace(
-                        "lib/pages/playback_mode_control.dart::_PlaybackModeButtonState.build.closure#1.closure#2.closure#1",
-                      );
-                      controller.isOpen
-                          ? controller.close()
-                          : controller.open();
-                    },
+              onPressed: _saving ? null : toggle,
             );
           },
         );

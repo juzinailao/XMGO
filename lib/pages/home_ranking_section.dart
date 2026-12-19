@@ -2,6 +2,8 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../common/widgets/media_title.dart';
+
 import '../api/xmly_client.dart';
 import '../api/xmly_experience.dart';
 import '../api/xmly_ranking.dart';
@@ -187,8 +189,9 @@ class _HomeRankingSectionState extends State<HomeRankingSection> {
                     CoverImage(uri: album.coverUrl, size: 34),
                   ],
                 ),
-                title: Text(
+                title: MediaTitle(
                   album.title,
+                  album: album,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                 ),

@@ -1106,7 +1106,11 @@ class XmlyClient {
         if (value[key] != null && xmlyIdentifier('${value[key]}') != number)
           throw const XmlyException('id_mismatch', '搜索结果包含其他专辑的声音');
       }
-      final track = Track.fromApi(value);
+      final track = Track.fromApi({
+        ...value,
+        if (MediaPrice.inheritsVip(value, _albums[number]))
+          'albumVipBadge': true,
+      });
       if (track.albumId != number)
         throw const XmlyException('id_mismatch', '搜索结果缺少匹配的专辑信息');
       if (!identifiers.add(track.id))
@@ -1134,6 +1138,17 @@ class XmlyClient {
 
     final cached = _albums[number]?.raw['isRecordDesc'];
     if (cached is bool) return cached;
+    final album = await publicAlbumInfo(number);
+    _albums[number] = album;
+    while (_albums.length > 512) {
+      _albums.remove(_albums.keys.first);
+    }
+    return album.raw['isRecordDesc'] == true;
+  }
+
+  /// Read the public album only, without loading chapters or changing a queue.
+  Future<Album> publicAlbumInfo(String albumId) async {
+    final number = xmlyIdentifier(albumId);
     final info = await request(
       'GET',
       mobile,
@@ -1144,11 +1159,7 @@ class XmlyClient {
     info['isRecordDesc'] = info['isRecordDesc'] == true;
     final album = Album.fromApi(info);
     if (album.id != number) throw const XmlyException('id_mismatch', '专辑信息不匹配');
-    _albums[number] = album;
-    while (_albums.length > 512) {
-      _albums.remove(_albums.keys.first);
-    }
-    return info['isRecordDesc'] as bool;
+    return album;
   }
 
   /// Account-private, in-memory overview; never add this data to Album.raw/cache.
@@ -1623,11 +1634,25 @@ class XmlyClient {
     final position =
         value.officialPosition ??
         (sameAlbum ? previous!.officialPosition : null);
+    // Playback metadata can omit the catalogue's free-sample and VIP flags.
+    // Keep only display hints from the same chapter, never its authorization.
+    final hints =
+        sameAlbum &&
+            value.raw['vipType'] == null &&
+            value.raw['vipFreeType'] == null
+        ? MediaPrice.fields(previous!.raw)
+        : const <String, dynamic>{};
     return Track.fromJson({
       ...value.toJson(),
       if (position != null) 'order_no': position,
       'raw': {
         ...value.raw,
+        if (value.raw['isFree'] == null &&
+            value.raw['is_free'] == null &&
+            hints['isFree'] is bool)
+          'isFree': hints['isFree'],
+        for (final key in ['vipType', 'vipFreeType', 'albumVipBadge'])
+          if (hints.containsKey(key)) key: hints[key],
         if (total != null) 'totalCount': total,
         if (position != null) 'officialPosition': position,
       },

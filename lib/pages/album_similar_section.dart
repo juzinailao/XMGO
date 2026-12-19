@@ -2,6 +2,8 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
+import '../common/widgets/media_title.dart';
+
 import '../api/xmly_client.dart';
 import '../api/xmly_experience.dart';
 import '../models/xmly_models.dart';
@@ -158,8 +160,9 @@ class _AlbumSimilarSectionState extends State<AlbumSimilarSection> {
           children: [
             CoverImage(uri: album.coverUrl, size: width),
             const SizedBox(height: 8),
-            Text(
+            MediaTitle(
               album.title,
+              album: album,
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
               style: Theme.of(context).textTheme.bodyLarge

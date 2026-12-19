@@ -57,6 +57,100 @@ class AlbumCache extends ChangeNotifier {
     return _albums[xmlyIdentifier(albumId)];
   }
 
+  // Older queues and offline indexes only stored isPaid. Read public pricing
+  // once for the current album, shared by the dock, resume card and player.
+  final _badgeAlbums = <String, Album>{};
+  final _badgeReads = <(String, int), Future<void>>{};
+  final _badgePages = <(String, int), Map<String, MediaPrice>>{};
+
+  // Older than build 20: isPaid=true was saved even for free samples.
+  // Check only the current catalogue page, never infer from the chapter number.
+  static int _badgePage(Track track) {
+    if (track.isPaid != true ||
+        track.raw['isFree'] != null ||
+        track.raw['is_free'] != null ||
+        track.raw['vipType'] != null ||
+        track.raw['vipFreeType'] != null)
+      return 0;
+    return ((track.officialPosition ?? 1) - 1) ~/ xmlyAlbumPageSize + 1;
+  }
+
+  MediaPrice? cataloguePrice(Track track) =>
+      _badgePages[(track.albumId, _badgePage(track))]?[track.id];
+
+  Album? badgeAlbum(String id) {
+    final cached = _albums[id]?.album;
+    if (cached != null && MediaPrice.from(cached.raw) == MediaPrice.vip) {
+      return cached;
+    }
+    return _badgeAlbums[id] ?? cached;
+  }
+
+  Future<void> refreshBadge(Track track, XmlyClient client) {
+    final id = track.albumId;
+    final page = _badgePage(track);
+    final key = (id, page);
+    if (_closing ||
+        id.isEmpty ||
+        (page == 0 && _badgeAlbums.containsKey(id)) ||
+        _badgePages.containsKey(key)) {
+      return Future.value();
+    }
+    final existing = _badgeReads[key];
+    if (existing != null) return existing;
+    final cached = _albums[id]?.album;
+    final price = MediaPrice.from(cached?.raw ?? const {});
+    if ((page == 0 && price == MediaPrice.vip) ||
+        price == MediaPrice.free ||
+        (price != MediaPrice.paid && track.isPaid != true)) {
+      return Future.value();
+    }
+    final read = _track(
+      _loadBadge(id, page, client).whenComplete(() {
+        _badgeReads.remove(key);
+      }),
+    );
+    _badgeReads[key] = read;
+    return read;
+  }
+
+  Future<void> _loadBadge(String id, int page, XmlyClient client) async {
+    try {
+      final album = await client.withReadPolicy(
+        () async {
+          if (page == 0) return client.publicAlbumInfo(id);
+          final result = await client.album(id, page: page);
+          if (!_closing && result.album.id == id && result.page == page) {
+            _badgePages[(id, page)] = {
+              for (final item in result.tracks)
+                if (item.albumId == id)
+                  if (MediaPrice.from(
+                        item.raw,
+                        chapter: true,
+                        paid: item.isPaid,
+                      )
+                      case final MediaPrice price)
+                    item.id: price,
+            };
+            if (_badgePages.length > 16)
+              _badgePages.remove(_badgePages.keys.first);
+          }
+          return result.album;
+        },
+        rateLimitRetries: 0,
+        cancelled: _closed.future,
+      );
+      if (_closing || album.id != id || MediaPrice.from(album.raw) == null)
+        return;
+      _badgeAlbums[id] = Album(id: id, raw: MediaPrice.fields(album.raw));
+      if (_badgeAlbums.length > 64)
+        _badgeAlbums.remove(_badgeAlbums.keys.first);
+      notifyListeners();
+    } on Exception {
+      // Optional public metadata. Keep cached titles usable when offline.
+    }
+  }
+
   Future<void> _track(Future<void> future) {
     AppLog.instance.trace("lib/services/album_cache.dart::AlbumCache._track");
 
@@ -522,7 +616,11 @@ class AlbumCache extends ChangeNotifier {
     return Album.fromJson({
       ...value,
       'cover_url': _publicCover(value['cover_url']),
-      'raw': {'uid': raw['uid'], 'avatarPath': _publicCover(raw['avatarPath'])},
+      'raw': {
+        ...MediaPrice.fields(raw),
+        'uid': raw['uid'],
+        'avatarPath': _publicCover(raw['avatarPath']),
+      },
     });
   }
 
@@ -560,6 +658,7 @@ class AlbumCache extends ChangeNotifier {
       'cover_url': _publicCover(value['cover_url']),
       'is_authorized': null,
       'raw': {
+        ...MediaPrice.fields(xmlyMap(value['raw'])),
         if (position != null) 'officialPosition': position,
         if (album.total > 0) 'totalCount': album.total,
       },

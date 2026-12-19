@@ -7,6 +7,7 @@ import 'package:uuid/uuid.dart';
 
 import '../api/xmly_client.dart';
 import '../api/xmly_catalogue.dart';
+import '../api/xmly_discovery.dart';
 import '../api/xmly_history.dart';
 import '../models/xmly_models.dart';
 import '../storage/app_storage.dart';
@@ -16,6 +17,8 @@ import 'audio_cache.dart';
 import 'audio_driver.dart';
 import 'close_sequence.dart';
 import 'download_service.dart';
+import 'file_paths.dart';
+import 'listening_history.dart';
 import 'media_pipeline.dart';
 import 'official_progress.dart';
 import 'playback_policy.dart';
@@ -66,6 +69,43 @@ class _DownloadDeclined extends DownloadStopped {
   const _DownloadDeclined();
 }
 
+/// Replace only consecutive progress samples, never device state boundaries.
+class _PendingAudioObservation {
+  _PendingAudioObservation(
+    this.snapshot,
+    this.seekRevision,
+    this.advanceIntent,
+    this.stateAlreadyRecorded,
+  ) {
+    AppLog.instance.trace(
+      "lib/services/player_service.dart::_PendingAudioObservation.new",
+    );
+  }
+
+  AudioSnapshot snapshot;
+  final int seekRevision, advanceIntent;
+  final bool stateAlreadyRecorded;
+
+  bool canReplace(_PendingAudioObservation next) {
+    AppLog.instance.trace(
+      "lib/services/player_service.dart::_PendingAudioObservation.canReplace",
+    );
+
+    final before = snapshot, after = next.snapshot;
+    return before.error == null &&
+        after.error == null &&
+        !before.completed &&
+        !after.completed &&
+        before.epoch == after.epoch &&
+        seekRevision == next.seekRevision &&
+        advanceIntent == next.advanceIntent &&
+        stateAlreadyRecorded == next.stateAlreadyRecorded &&
+        before.playing == after.playing &&
+        before.buffering == after.buffering &&
+        before.duration == after.duration;
+  }
+}
+
 class PlayerService {
   PlayerService({
     required this.storage,
@@ -92,10 +132,23 @@ class PlayerService {
       );
 
       final seekRevision = _seekRevision, advanceIntent = _advanceIntent;
+      if (_closed ||
+          _source == null ||
+          snapshot.epoch != _epoch ||
+          _failedAudioEpoch == _epoch) {
+        return;
+      }
+      if (snapshot.error != null) {
+        // Stop the clock at receipt, even if another command is still pending.
+        // Ignore all later callbacks for a failed item, including a late end.
+        if (!snapshot.retryInPlace) _failedAudioEpoch = _epoch;
+        ledger.recordPlaybackState(
+          playing: false,
+          buffering: false,
+          speed: rate,
+        );
+      }
       final recorded =
-          !_closed &&
-          _source != null &&
-          snapshot.epoch == _epoch &&
           snapshot.error == null &&
           snapshot.position.isFinite &&
           snapshot.position >= 0 &&
@@ -110,22 +163,14 @@ class PlayerService {
           speed: rate,
         );
       }
-      _background(() {
-        AppLog.instance.trace(
-          "lib/services/player_service.dart::PlayerService.new.closure#1.closure#1",
-        );
-        return _commands.synchronized(() {
-          AppLog.instance.trace(
-            "lib/services/player_service.dart::PlayerService.new.closure#1.closure#1.closure#1",
-          );
-          return _observe(
-            snapshot,
-            seekRevision: seekRevision,
-            advanceIntent: advanceIntent,
-            stateAlreadyRecorded: recorded,
-          );
-        });
-      }, recordedFailure: snapshot.failureRecorded ? snapshot.failure : null);
+      _queueObservation(
+        _PendingAudioObservation(
+          snapshot,
+          seekRevision,
+          advanceIntent,
+          recorded,
+        ),
+      );
     });
     _downloadEvents = downloads.changes.listen((_) {
       AppLog.instance.trace(
@@ -136,7 +181,7 @@ class PlayerService {
         AppLog.instance.trace(
           "lib/services/player_service.dart::PlayerService.new.closure#2.closure#1",
         );
-        return _commands.synchronized(_downloadChanged);
+        return _enqueueCommand(_downloadChanged);
       });
     });
     _official = OfficialProgress(
@@ -146,6 +191,9 @@ class PlayerService {
         );
         return _historyClient;
       },
+      retryClients: () => _closed || accounts.admissionPaused
+          ? const <XmlyClient>[]
+          : accounts.accountIds.map(accounts.clientFor),
       readPending: (identity) {
         AppLog.instance.trace(
           "lib/services/player_service.dart::PlayerService.new.closure#4",
@@ -194,11 +242,13 @@ class PlayerService {
   final DateTime Function() _clock;
   final PlaybackPolicy policy;
   final Lock _commands = Lock();
+  _PendingAudioObservation? _pendingObservation;
   final _changes = StreamController<void>.broadcast();
   late final OfficialProgress _official;
   late final StreamSubscription<AudioSnapshot> _driverEvents;
   late final StreamSubscription<void> _downloadEvents;
   Timer? _timer;
+  Future<void>? _tickFlight;
   int _sleepRevision = 0;
   // A queued expiry blocks advancement, but cancellation can still revoke it.
   int? _pendingSleepRevision;
@@ -214,8 +264,10 @@ class PlayerService {
   int? _downloadConfirmationRequest;
   int cursor = -1, generation = 0;
   int _request = 0, _epoch = 0, _advanceIntent = 0;
+  int? _failedAudioEpoch;
   String sourceAlbumId = '';
   int? albumPage, albumTotal, albumPageSize;
+  Set<String> _albumSkips = const {};
   String queueSource = 'custom';
   String get queueSourceLabel {
     AppLog.instance.trace(
@@ -244,12 +296,15 @@ class PlayerService {
   double? _endSeekPosition;
   int? _endAdvanceIntent;
   int _observedAt = 0;
+  int _historyRevision = 0;
+  int get historyRevision => _historyRevision;
   String? error, status;
   String? _sourceWarning;
   bool _closed = false, _loaded = false, _actual = false;
   String? _completedTrackId;
   CloseSequence? _closeSteps;
   double? _pendingDurationPosition;
+  double? _originalResumePosition;
   PlaybackResume? _pendingResumeSource;
   bool _manualChapterPosition = false;
   bool _sleepStopped = false, _manualPaused = false;
@@ -262,6 +317,9 @@ class PlayerService {
   bool _loading = false;
   int _seekRevision = 0;
   int? _cloudResumeEpoch;
+  bool _deferredObservation = false;
+  // Timestamp of the last known progress before an unverified offline start.
+  int? _cloudBaseMs;
   int _playbackRecoveryRevision = 0;
 
   Stream<void> get changes {
@@ -363,11 +421,23 @@ class PlayerService {
     return _source?.taskId;
   }
 
+  // A guest queue may outlive sign-in. Resolve it when starting playback
+  // without changing persisted owners, existing sources or named accounts.
+  String? _playbackOwner(String? owner) {
+    if (owner != 'anonymous') return owner;
+    final active = accounts.activeClient;
+    return active != null && active.accountAvailable ? active.identity : owner;
+  }
+
   String get libraryIdentity {
     AppLog.instance.trace(
       "lib/services/player_service.dart::PlayerService.libraryIdentity.get",
     );
-    return _queueAccountIdentities[current?.id] ??
+    return _identityForTrack(current);
+  }
+
+  String _identityForTrack(Track? track) {
+    return _playbackOwner(_queueAccountIdentities[track?.id]) ??
         accounts.activeClient?.identity ??
         'anonymous';
   }
@@ -377,11 +447,8 @@ class PlayerService {
       "lib/services/player_service.dart::PlayerService.currentClient.get",
     );
 
-    final identity = _queueAccountIdentities[current?.id];
-    if (identity == null) return accounts.activeClient ?? anonymous;
-    if (identity == 'anonymous') return anonymous;
     try {
-      return accounts.clientFor(identity);
+      return _clientForIdentity(_queueAccountIdentities[current?.id]);
     } on AccountException {
       return anonymous;
     }
@@ -392,11 +459,9 @@ class PlayerService {
       "lib/services/player_service.dart::PlayerService._clientForIdentity",
     );
 
-    return identity == null
-        ? accounts.activeClient ?? anonymous
-        : identity == 'anonymous'
-        ? anonymous
-        : accounts.clientFor(identity);
+    final owner = _playbackOwner(identity);
+    if (owner == null) return accounts.activeClient ?? anonymous;
+    return owner == 'anonymous' ? anonymous : accounts.clientFor(owner);
   }
 
   String get playbackIdentity {
@@ -497,7 +562,7 @@ class PlayerService {
     );
   }
 
-  void _background(Future<void> Function() action, {Object? recordedFailure}) {
+  void _background(Future<void> Function() action) {
     AppLog.instance.trace(
       "lib/services/player_service.dart::PlayerService._background",
     );
@@ -513,9 +578,7 @@ class PlayerService {
           await action();
         } catch (failure, stack) {
           if (failure is DownloadStopped || _closed) return;
-          if (!identical(failure, recordedFailure)) {
-            _recordFailure(failure, stack);
-          }
+          _recordFailure(failure, stack);
           error = _message(failure);
           // Recovery must not replace the fault that stopped playback.
           try {
@@ -707,6 +770,7 @@ class PlayerService {
     cursor = restored.cursor;
     sourceAlbumId = restored.sourceAlbumId;
     queueSource = restored.source;
+    _albumSkips = restored.albumSkips;
     albumPage = restored.albumPage;
     albumTotal = restored.albumTotal;
     albumPageSize = restored.albumPageSize;
@@ -722,7 +786,11 @@ class PlayerService {
     final progress = track == null || effectiveSettings.disableLocalResume
         ? null
         : _latestQueueProgress(track);
-    _restoredTrackId = progress == null ? null : track!.id;
+    // An undated sample survived a source change during cloud lookup. It
+    // can seed the local position but must not bypass the next cloud read.
+    _restoredTrackId = progress == null || progress.updatedAt == 0
+        ? null
+        : track!.id;
     _restoredPosition = progress?.position;
     position = duration > 0
         ? (_restoredPosition ?? 0).clamp(0, duration).toDouble()
@@ -747,10 +815,14 @@ class PlayerService {
     ++_epoch;
     _loaded = false;
     await load();
+    _clearTrackMessages();
+    _notify();
+  }
+
+  void _clearTrackMessages() {
     error = null;
     _sourceWarning = null;
     status = null;
-    _notify();
   }
 
   Future<AlbumPage> _albumPage(
@@ -806,6 +878,7 @@ class PlayerService {
     int? total,
     int pageSize = xmlyAlbumPageSize,
     Map<String, String>? accountIdentities,
+    Set<String>? albumSkips,
   }) async {
     AppLog.instance.trace(
       "lib/services/player_service.dart::PlayerService._saveQueue",
@@ -837,6 +910,9 @@ class PlayerService {
         };
     final next = PlaybackQueue(
       tracks: tracks,
+      albumSkips: album.isNotEmpty && album == sourceAlbumId
+          ? albumSkips ?? _albumSkips
+          : const {},
       accountIdentities: owners,
       cursor: index,
       sourceAlbumId: album,
@@ -853,6 +929,7 @@ class PlayerService {
     });
     _queueAccountIdentities = next.accountIdentities;
     queueSource = next.source;
+    _albumSkips = next.albumSkips;
     albumPage = next.albumPage;
     albumTotal = next.albumTotal;
     albumPageSize = next.albumPageSize;
@@ -877,6 +954,7 @@ class PlayerService {
     int? page,
     String? accountIdentity,
     Track? track,
+    bool allowOfflineHistory = false,
     double? resumePosition,
     ({double position, int updatedAt, bool fromCloud})? historyProgress,
   }) {
@@ -916,37 +994,83 @@ class PlayerService {
         return hint?.officialPosition ?? xmlyPositive(hint?.orderNo);
       }
 
-      var ordinal = ordinalFor(track);
-      if (page == null && ordinal == null) {
-        ordinal = ordinalFor(
-          await _admission(request, () {
-            AppLog.instance.trace(
-              "lib/services/player_service.dart::PlayerService.playAlbum.closure#1.closure#1",
-            );
-            return client.track(id);
-          }),
+      final ordinal = ordinalFor(track);
+      final downloaded =
+          allowOfflineHistory && historyProgress != null && track != null
+          ? await _admission(request, () => _downloaded(track))
+          : null;
+      Future<AlbumPage> findChapter() async {
+        final number =
+            ordinal ??
+            (page == null ? ordinalFor(await client.track(id)) : null);
+        final firstPage =
+            page ??
+            (number == null ? 1 : (number - 1) ~/ xmlyAlbumPageSize + 1);
+        Future<AlbumPage> read(int n) =>
+            _admission(request, () => _albumPage(client, album, n));
+        bool matches(AlbumPage result) =>
+            result.tracks.any((item) => item.id == id);
+        final first = await read(firstPage);
+        if (matches(first)) return first;
+        // An album can be renumbered or listed in reverse order since the
+        // observation was saved. Only accept a page containing this exact ID.
+        final hint = await _admission(
+          request,
+          () => XmlyDiscovery(client).locateTrack(albumId: album, trackId: id),
         );
+        final offset = hint.absoluteOffset;
+        if (offset >= 0 && offset < first.total) {
+          final candidates = {
+            offset ~/ xmlyAlbumPageSize + 1,
+            (first.total - 1 - offset) ~/ xmlyAlbumPageSize + 1,
+          }..remove(firstPage);
+          for (final candidate in candidates) {
+            final result = await read(candidate);
+            if (matches(result)) return result;
+          }
+        }
+        throw const XmlyException('missing_track', '未找到所选声音，请刷新专辑后重试');
       }
-      final selectedPage =
-          page ??
-          (ordinal == null ? 1 : (ordinal - 1) ~/ xmlyAlbumPageSize + 1);
-      final result = await _admission(request, () {
-        AppLog.instance.trace(
-          "lib/services/player_service.dart::PlayerService.playAlbum.closure#1.closure#2",
-        );
-        return _albumPage(client, album, selectedPage);
-      });
-      final tracks = result.tracks,
-          index = result.tracks.indexWhere((track) {
-            AppLog.instance.trace(
-              "lib/services/player_service.dart::PlayerService.playAlbum.closure#1.closure#3",
-            );
-            return track.id == id;
-          });
-      if (index < 0) {
-        throw const XmlyException('missing_track', '此页没有找到所选声音，请刷新专辑后重试');
+
+      AlbumPage? result;
+      if (downloaded == null) {
+        result = await _admission(request, findChapter);
+      } else {
+        // Keep the album queue when available, but never wait through network
+        // retries to play a verified download from the history page.
+        final cancel = Completer<void>();
+        try {
+          result = await _admission(
+            request,
+            () => client
+                .withReadPolicy(
+                  findChapter,
+                  rateLimitRetries: 0,
+                  cancelled: cancel.future,
+                )
+                .timeout(const Duration(seconds: 2)),
+          );
+        } on TimeoutException {
+          // Opening the local task below checks the file again.
+        } on XmlyException catch (error) {
+          if (const {
+            'account_changed',
+            'account_mismatch',
+            'request_cancelled',
+            'client_closed',
+            'cancelled',
+          }.contains(error.code))
+            rethrow;
+        } finally {
+          cancel.complete();
+        }
       }
-      await _commands.synchronized(() async {
+      final tracks = result?.tracks ?? [downloaded!.track];
+      final localTaskId = result == null ? downloaded!.id : null;
+      final queueAlbum = result == null ? '' : album;
+      final index = tracks.indexWhere((item) => item.id == id);
+      final selectedPage = result?.page, total = result?.total;
+      await _enqueueCommand(() async {
         AppLog.instance.trace(
           "lib/services/player_service.dart::PlayerService.playAlbum.closure#1.closure#4",
         );
@@ -960,9 +1084,10 @@ class PlayerService {
         await _saveQueue(
           tracks,
           index,
-          album,
+          queueAlbum,
+          albumSkips: const {},
           page: selectedPage,
-          total: result.total,
+          total: total,
           accountIdentities: {
             if (accountIdentity != null)
               for (final track in tracks) track.id: accountIdentity,
@@ -970,11 +1095,13 @@ class PlayerService {
         );
         _queue = tracks;
         cursor = index;
-        sourceAlbumId = album;
+        sourceAlbumId = queueAlbum;
         await _openCurrent(
           request,
+          userInitiated: true,
           resumePosition: resumePosition,
           historyProgress: historyProgress,
+          localTaskId: localTaskId,
         );
       });
     });
@@ -1027,7 +1154,7 @@ class PlayerService {
       }
       final request = _newRequest();
       ++generation;
-      await _commands.synchronized(() async {
+      await _enqueueCommand(() async {
         AppLog.instance.trace(
           "lib/services/player_service.dart::PlayerService.playUpdates.closure#1.closure#3",
         );
@@ -1044,7 +1171,7 @@ class PlayerService {
         _queue = tracks;
         cursor = index;
         sourceAlbumId = '';
-        await _openCurrent(request);
+        await _openCurrent(request, userInitiated: true);
       });
     });
   }
@@ -1076,7 +1203,7 @@ class PlayerService {
       }
       final request = _newRequest();
       ++generation;
-      await _commands.synchronized(() async {
+      await _enqueueCommand(() async {
         AppLog.instance.trace(
           "lib/services/player_service.dart::PlayerService.playTrack.closure#1.closure#1",
         );
@@ -1096,9 +1223,10 @@ class PlayerService {
         sourceAlbumId = '';
         await _openCurrent(
           request,
+          userInitiated: true,
           resumePosition: resumePosition,
           historyProgress: historyProgress,
-          // Bookmarks bypass chapter skipping just like a manual seek.
+          // Preserve the exact bookmark and bypass automatic skipping.
           manualReplay: manualPosition,
         );
       });
@@ -1124,7 +1252,7 @@ class PlayerService {
       RangeError.checkValidIndex(index, _queue);
       final trackId = _queue[index].id;
       final request = _newRequest();
-      await _commands.synchronized(() async {
+      await _enqueueCommand(() async {
         AppLog.instance.trace(
           "lib/services/player_service.dart::PlayerService.playQueueItem.closure#1.closure#1",
         );
@@ -1135,12 +1263,16 @@ class PlayerService {
           );
           return track.id == trackId;
         });
-        if (index >= 0) await _select(index, request);
+        if (index >= 0) await _select(index, request, userInitiated: true);
       });
     });
   }
 
-  Future<void> _select(int index, int request) async {
+  Future<void> _select(
+    int index,
+    int request, {
+    required bool userInitiated,
+  }) async {
     AppLog.instance.trace(
       "lib/services/player_service.dart::PlayerService._select",
     );
@@ -1158,7 +1290,7 @@ class PlayerService {
       pageSize: albumPageSize ?? xmlyAlbumPageSize,
     );
     cursor = index;
-    await _openCurrent(request);
+    await _openCurrent(request, userInitiated: userInitiated);
   }
 
   Future<void> playCurrent() {
@@ -1172,11 +1304,11 @@ class PlayerService {
 
       if (AppLog.instance.level == AppLogLevel.debug) _command('playCurrent');
       final request = _newRequest(keepStartPosition: true);
-      await _commands.synchronized(() {
+      await _enqueueCommand(() {
         AppLog.instance.trace(
           "lib/services/player_service.dart::PlayerService.playCurrent.closure#1.closure#1",
         );
-        return _openCurrent(request);
+        return _openCurrent(request, userInitiated: true);
       });
     });
   }
@@ -1199,8 +1331,12 @@ class PlayerService {
         await playQueueItem(cursor - 1);
         return;
       }
-      final first = current;
-      if (first == null) return;
+      if (current == null) return;
+      final catalogue = queueSource == 'album'
+          ? _catalogueOrder(_queue)
+          : _queue;
+      final first = catalogue.first;
+      final headId = current!.id;
       if (queueSource != 'album' ||
           sourceAlbumId.isEmpty ||
           first.officialPosition == 1) {
@@ -1214,7 +1350,6 @@ class PlayerService {
       final request = _newRequest(), intent = _advanceIntent;
       final expectedGeneration = generation, epoch = _epoch;
       final album = sourceAlbumId, client = currentClient;
-      final snapshot = _queue;
       bool active() {
         AppLog.instance.trace(
           "lib/services/player_service.dart::PlayerService.previous.closure#1.active",
@@ -1225,7 +1360,7 @@ class PlayerService {
             expectedGeneration == generation &&
             epoch == _epoch &&
             cursor == 0 &&
-            current?.id == first.id &&
+            current?.id == headId &&
             queueSource == 'album' &&
             sourceAlbumId == album &&
             !accounts.admissionPaused &&
@@ -1254,7 +1389,8 @@ class PlayerService {
       final page = (candidate - 1) ~/ xmlyAlbumPageSize + 1;
       final anchorPage = await loadPage(page);
       if (!active()) return;
-      final anchor = anchorPage.tracks.indexWhere((track) {
+      final anchorRows = _naturalRows(anchorPage.tracks);
+      final anchor = anchorRows.indexWhere((track) {
         AppLog.instance.trace(
           "lib/services/player_service.dart::PlayerService.previous.closure#1.closure#1",
         );
@@ -1262,20 +1398,16 @@ class PlayerService {
       });
       if (anchor < 0 ||
           (first.officialPosition != null &&
-              anchorPage.tracks[anchor].officialPosition !=
-                  first.officialPosition)) {
+              anchorRows[anchor].officialPosition != first.officialPosition)) {
         throw const XmlyException('catalogue_changed', '专辑首页发生变化，请从专辑页重新选择声音');
       }
-      final overlap = anchorPage.tracks
-          .skip(anchor)
-          .take(snapshot.length)
-          .toList();
+      final overlap = anchorRows.skip(anchor).take(catalogue.length).toList();
       for (var index = 0; index < overlap.length; index++) {
-        if (overlap[index].id != snapshot[index].id) {
+        if (overlap[index].id != catalogue[index].id) {
           throw const XmlyException('catalogue_changed', '专辑顺序已变化，请从专辑页重新选择声音');
         }
       }
-      var added = anchorPage.tracks.take(anchor).toList();
+      var added = anchorRows.take(anchor).toList();
       for (
         var precedingPage = page - 1;
         added.isEmpty && precedingPage >= 1;
@@ -1286,7 +1418,7 @@ class PlayerService {
         if (preceding.total != anchorPage.total) {
           throw const XmlyException('catalogue_changed', '专辑总集数已变化，请刷新后重试');
         }
-        added = preceding.tracks;
+        added = _naturalRows(preceding.tracks);
       }
       if (added.isEmpty) {
         await replay();
@@ -1295,13 +1427,13 @@ class PlayerService {
       final previousOrder = xmlyPositive(added.last.orderNo);
       final firstOrder = xmlyPositive(first.orderNo);
       if (added.last.officialPosition! >=
-              anchorPage.tracks[anchor].officialPosition! ||
+              anchorRows[anchor].officialPosition! ||
           (previousOrder != null &&
               firstOrder != null &&
               previousOrder >= firstOrder)) {
         throw const XmlyException('duplicate_page', '专辑分页重复或倒退，请刷新后重试');
       }
-      await _commands.synchronized(() async {
+      await _enqueueCommand(() async {
         AppLog.instance.trace(
           "lib/services/player_service.dart::PlayerService.previous.closure#1.closure#2",
         );
@@ -1326,7 +1458,7 @@ class PlayerService {
         final trimmed = _queue.length + added.length > xmlyMaxQueueTracks;
         final next = [
           ...added,
-          ...trimmed ? _queue.take(overlap.length) : _queue,
+          ...trimmed ? catalogue.take(overlap.length) : _queue,
         ];
         ++generation;
         await _saveQueue(
@@ -1343,7 +1475,7 @@ class PlayerService {
         cursor = added.length;
         _notify();
         if (request == _request && intent == _advanceIntent) {
-          await _select(cursor - 1, request);
+          await _select(cursor - 1, request, userInitiated: true);
         }
       });
     });
@@ -1370,7 +1502,7 @@ class PlayerService {
       if (current == null) return;
       if (queueSource != 'album' || sourceAlbumId.isEmpty) {
         await pause();
-        status = '已听到最新一集';
+        status = '已到播放队列末尾';
         _notify();
         return;
       }
@@ -1380,7 +1512,7 @@ class PlayerService {
       final id = current!.id, album = sourceAlbumId;
       // The tail commits under _commands; never join its network work under that lock.
       await refreshAlbumTail(album);
-      await _commands.synchronized(() async {
+      await _enqueueCommand(() async {
         AppLog.instance.trace(
           "lib/services/player_service.dart::PlayerService.next.closure#1.closure#1",
         );
@@ -1400,7 +1532,7 @@ class PlayerService {
           return;
         }
         if (cursor + 1 < _queue.length)
-          await _select(cursor + 1, _newRequest());
+          await _select(cursor + 1, _newRequest(), userInitiated: true);
         else {
           await _pause();
           status = '已听到最新一集';
@@ -1410,12 +1542,62 @@ class PlayerService {
     });
   }
 
+  // Moving a known chapter changes playback order, not the catalogue boundary.
+  // Legacy queues without positions must still use their original anchor.
+  List<Track> _naturalRows(List<Track> tracks) => _albumSkips.isEmpty
+      ? tracks
+      : tracks.where((t) => !_albumSkips.contains(t.id)).toList();
+
+  List<Track> _catalogueOrder(List<Track> tracks) {
+    tracks = _naturalRows(tracks);
+    if (tracks.any((track) => track.officialPosition == null)) return tracks;
+    for (var i = 1; i < tracks.length; i++) {
+      if (tracks[i].officialPosition! < tracks[i - 1].officialPosition!) {
+        return [...tracks]
+          ..sort((a, b) => a.officialPosition!.compareTo(b.officialPosition!));
+      }
+    }
+    return tracks;
+  }
+
+  // Full loads for loop, shuffle and reversal use the same checked window.
+  // The catalogue can be immutable. Keep its fresh metadata in user order.
+  List<Track> _applyAlbumEdits(List<Track> fresh) {
+    final byId = {for (final t in fresh) t.id: t};
+    for (final t in _queue) {
+      final match = byId[t.id];
+      if (match == null ||
+          (t.officialPosition != null &&
+              match.officialPosition != t.officialPosition)) {
+        throw const XmlyException('catalogue_changed', '专辑内容已更新，请重试');
+      }
+    }
+    final catalogue = _catalogueOrder(_queue);
+    if (identical(catalogue, _queue)) return fresh;
+    final rows = _naturalRows(fresh);
+    final start = rows.indexWhere((t) => t.id == catalogue.first.id);
+    if (start < 0 || start + catalogue.length > rows.length) {
+      throw const XmlyException('catalogue_changed', '专辑内容已更新，请重试');
+    }
+    for (var i = 0; i < catalogue.length; i++) {
+      if (rows[start + i].id != catalogue[i].id) {
+        throw const XmlyException('catalogue_changed', '专辑内容已更新，请重试');
+      }
+    }
+    return [
+      ...rows.take(start),
+      for (final t in _queue) byId[t.id]!,
+      ...rows.skip(start + catalogue.length),
+    ];
+  }
+
   bool get _completeAlbumQueue {
     AppLog.instance.trace(
       "lib/services/player_service.dart::PlayerService._completeAlbumQueue.get",
     );
 
     if (queueSource != 'album') return true;
+    final catalogue = _catalogueOrder(_queue);
     final total = albumTotal, page = albumPage, size = albumPageSize;
     if (_queue.isEmpty ||
         total == null ||
@@ -1423,11 +1605,11 @@ class PlayerService {
         page == null ||
         size == null ||
         page * size < total ||
-        (_queue.first.officialPosition ?? size + 1) > size) {
+        (catalogue.first.officialPosition ?? size + 1) > size) {
       return false;
     }
     var previous = 0;
-    for (final track in _queue) {
+    for (final track in catalogue) {
       final position = track.officialPosition;
       if (position == null ||
           position <= previous ||
@@ -1581,7 +1763,7 @@ class PlayerService {
         complete = true;
         fetched = true;
       }
-      await _commands.synchronized(() async {
+      await _enqueueCommand(() async {
         AppLog.instance.trace(
           "lib/services/player_service.dart::PlayerService._advanceOrder.closure#1.closure#3",
         );
@@ -1592,17 +1774,7 @@ class PlayerService {
           complete = _completeAlbumQueue;
           total = albumTotal;
         } else {
-          final last = _queue.last;
-          if (!tracks.any((track) {
-            AppLog.instance.trace(
-              "lib/services/player_service.dart::PlayerService._advanceOrder.closure#1.closure#3.closure#1",
-            );
-
-            return track.id == last.id &&
-                track.officialPosition == last.officialPosition;
-          })) {
-            throw const XmlyException('catalogue_changed', '专辑内容已更新，请重试');
-          }
+          tracks = _applyAlbumEdits(tracks);
         }
         final sleep = policy.pollSleep();
         if (sleep != null) {
@@ -1654,7 +1826,11 @@ class PlayerService {
         _queue = tracks;
         cursor = index;
         ++generation;
-        await _openCurrent(request, resumePosition: 0);
+        await _openCurrent(
+          request,
+          userInitiated: !automatic,
+          resumePosition: 0,
+        );
       });
     });
   }
@@ -1668,6 +1844,7 @@ class PlayerService {
       throw const FormatException('播放方式无效');
     }
     if (_closed) throw StateError('播放器已关闭');
+    if (mode == effectiveSettings.loopMode) return;
     final album = current?.albumId;
     ++_advanceIntent;
     await storage.transaction((state) {
@@ -1684,11 +1861,9 @@ class PlayerService {
         return <String, dynamic>{};
       }) as Map;
       global['loopMode'] = mode;
-      global['autoNext'] = true;
       final overrides = settings['albumOverrides'] as Map?;
       final local = album == null ? null : overrides?[album] as Map?;
       local?.remove('loopMode');
-      local?.remove('autoNext');
     });
     await applySettings(updateSource: false);
   }
@@ -1764,11 +1939,16 @@ class PlayerService {
 
       if (AppLog.instance.level == AppLogLevel.debug) _command('replay');
       final request = _newRequest();
-      await _commands.synchronized(() {
+      await _enqueueCommand(() {
         AppLog.instance.trace(
           "lib/services/player_service.dart::PlayerService.replay.closure#1.closure#1",
         );
-        return _openCurrent(request, resumePosition: 0, manualReplay: true);
+        return _openCurrent(
+          request,
+          userInitiated: true,
+          resumePosition: 0,
+          manualReplay: true,
+        );
       });
     });
   }
@@ -1777,8 +1957,19 @@ class PlayerService {
     Track track, {
     String? identity,
   }) {
+    final saved = _storedProgress(track, identity: identity);
+    if (saved == null) return null;
+    // Only resume treats a completed chapter as starting at zero.
+    return (
+      position: saved.completed ? 0.0 : saved.position,
+      updatedAt: saved.updatedAt,
+    );
+  }
+
+  ({double position, int updatedAt, bool completed, int? cloudBaseMs})?
+  _storedProgress(Track track, {String? identity}) {
     AppLog.instance.trace(
-      "lib/services/player_service.dart::PlayerService._localProgress",
+      "lib/services/player_service.dart::PlayerService._storedProgress",
     );
 
     final library =
@@ -1794,7 +1985,17 @@ class PlayerService {
         updated is! int ||
         updated < 0)
       return null;
-    return (position: saved.toDouble(), updatedAt: updated);
+    return (
+      position: saved.toDouble(),
+      completed: entry['completed'] == true,
+      cloudBaseMs:
+          entry['cloudBaseMs'] is int &&
+              entry['cloudBaseMs'] >= 0 &&
+              entry['cloudBaseMs'] <= updated
+          ? entry['cloudBaseMs'] as int
+          : null,
+      updatedAt: updated,
+    );
   }
 
   ({double position, int updatedAt})? _latestQueueProgress(Track track) {
@@ -1817,7 +2018,6 @@ class PlayerService {
   Future<void> _restoreCloudProgress(
     Track track,
     PlaybackSource source,
-    int request,
     int epoch,
     ({double position, int updatedAt})? knownProgress,
   ) async {
@@ -1837,13 +2037,14 @@ class PlayerService {
       return !_closed && epoch == _epoch && identical(source, _source);
     }
 
-    // Editing other queue entries does not replace this source or its progress.
+    // Pause and resume invalidate admission requests, but the same source
+    // still owns its initial read. A seek, replacement or account change wins.
     bool active() {
       AppLog.instance.trace(
         "lib/services/player_service.dart::PlayerService._restoreCloudProgress.active",
       );
       return sameSource() &&
-          request == _request &&
+          _cloudResumeEpoch == epoch &&
           current?.id == track.id &&
           revision == _seekRevision &&
           !accounts.admissionPaused &&
@@ -1854,6 +2055,11 @@ class PlayerService {
 
     // Local samples and billing continue, but the initial fallback must not
     // overwrite the remote position before this source's read has settled.
+    final previous = _storedProgress(track);
+    final base = previous?.updatedAt == knownProgress?.updatedAt
+        ? previous?.cloudBaseMs
+        : null;
+    _cloudBaseMs = base ?? knownProgress?.updatedAt ?? 0;
     _cloudResumeEpoch = epoch;
     Map<String, dynamic>? cloud;
     var failed = false;
@@ -1868,7 +2074,7 @@ class PlayerService {
       } catch (_) {
         failed = true;
       }
-      await _commands.synchronized(() async {
+      await _enqueueCommand(() async {
         AppLog.instance.trace(
           "lib/services/player_service.dart::PlayerService._restoreCloudProgress.closure#1",
         );
@@ -1878,10 +2084,15 @@ class PlayerService {
             return;
           }
           final remote = cloud;
+          final remoteTime = remote == null
+              ? 0
+              : (remote['updated_at'] as num) * 1000;
           if (remote != null &&
               (knownProgress == null ||
-                  (remote['updated_at'] as num) * 1000 >
-                      knownProgress.updatedAt)) {
+                  remoteTime > knownProgress.updatedAt ||
+                  (base != null &&
+                      remoteTime > base &&
+                      (remote['position'] as num) > knownProgress.position))) {
             final restored = policy.start(
               duration: duration,
               resumePosition: (remote['position'] as num).toDouble(),
@@ -1894,6 +2105,7 @@ class PlayerService {
             position = restored;
             if (_pendingDurationPosition != null) {
               _pendingDurationPosition = restored;
+              _originalResumePosition = (remote['position'] as num).toDouble();
               _pendingResumeSource = PlaybackResume.cloud;
             }
             // Only a subsequent device observation may persist the restored
@@ -1908,10 +2120,19 @@ class PlayerService {
                 ? '云进度暂不可用，继续当前播放'
                 : '云进度暂不可用，已保留当前进度';
           }
+          if (!failed && remote?['incomplete'] != true) _cloudBaseMs = null;
           _notify();
         } finally {
           if (sameSource() && _cloudResumeEpoch == epoch) {
+            final canSync = active();
             _cloudResumeEpoch = null;
+            // The next audio event may be a pause. Keep the real sample
+            // until it is committed or superseded by a later observation.
+            _deferredObservation =
+                canSync && _actual && _observedAt > 0 && _syncHistory;
+            if (_actual && (!playing || _atEnd)) {
+              await _saveProgress(terminal: true, sync: canSync);
+            }
           }
         }
       });
@@ -1923,9 +2144,12 @@ class PlayerService {
 
   Future<void> _openCurrent(
     int request, {
+    required bool userInitiated,
     double? resumePosition,
     ({double position, int updatedAt, bool fromCloud})? historyProgress,
     bool manualReplay = false,
+    double? manualSeekTarget,
+    int? outroAtSeek,
     bool startPlaying = true,
     String? localTaskId,
     DownloadBatch? confirmedDownload,
@@ -1943,9 +2167,12 @@ class PlayerService {
     try {
       await _openCurrentSource(
         request,
+        userInitiated: userInitiated,
         resumePosition: resumePosition ?? selectedStart,
         historyProgress: historyProgress,
         manualReplay: manualReplay || selectedStart != null,
+        manualSeekTarget: manualSeekTarget ?? selectedStart,
+        outroAtSeek: selectedStart == null ? outroAtSeek : policy.outroAtSeek,
         startPlaying: startPlaying,
         localTaskId: localTaskId,
         confirmedDownload: confirmedDownload,
@@ -1964,9 +2191,12 @@ class PlayerService {
 
   Future<void> _openCurrentSource(
     int request, {
+    required bool userInitiated,
     double? resumePosition,
     ({double position, int updatedAt, bool fromCloud})? historyProgress,
     bool manualReplay = false,
+    double? manualSeekTarget,
+    int? outroAtSeek,
     bool startPlaying = true,
     String? localTaskId,
     DownloadBatch? confirmedDownload,
@@ -2087,9 +2317,12 @@ class PlayerService {
         resumePosition: resume,
         settings: settings,
         manualReplay: manualReplay,
+        manualSeekTarget: manualSeekTarget,
+        outroAtSeek: outroAtSeek,
         resumeSource: resumeSource,
       );
       _pendingDurationPosition = position;
+      _originalResumePosition = resumeSource == null ? null : resume;
       _pendingResumeSource = resumeSource;
       rate = settings.speed;
       volume = settings.outputVolume;
@@ -2110,10 +2343,10 @@ class PlayerService {
         return;
       }
       _official.start('player', track, source.identity);
-      if (!settings.disableCloudResume && saved == null && !manualReplay) {
-        unawaited(
-          _restoreCloudProgress(track, source, request, epoch, knownProgress),
-        );
+      if (!settings.disableCloudResume &&
+          resumePosition == null &&
+          !manualReplay) {
+        unawaited(_restoreCloudProgress(track, source, epoch, knownProgress));
       }
       final sleep = policy.pollSleep();
       if (sleep != null) {
@@ -2121,7 +2354,7 @@ class PlayerService {
         return;
       }
       if (startPlaying) {
-        await _driver.play();
+        await _driver.play(userInitiated: userInitiated);
         ++_playbackRecoveryRevision;
       }
       status = source.supportsRanges ? null : '此音频暂不支持快速跳转，跳转时可能需要等待';
@@ -2162,8 +2395,7 @@ class PlayerService {
     );
 
     if (task.state != DownloadState.completed ||
-        task.finalPath == null ||
-        !await File(task.finalPath!).exists()) {
+        !await hasAudioFile(task.finalPath)) {
       throw const XmlyException('file_missing', '音频文件已丢失，请重新下载');
     }
     return PlaybackSource(
@@ -2185,8 +2417,7 @@ class PlayerService {
     for (final task in downloads.tasks) {
       if (task.track.id == track.id &&
           task.state == DownloadState.completed &&
-          task.finalPath != null &&
-          await File(task.finalPath!).exists())
+          await hasAudioFile(task.finalPath))
         return task;
     }
     return null;
@@ -2368,7 +2599,7 @@ class PlayerService {
     try {
       final batch = await prepare([
         track,
-      ], accountIdentity: _queueAccountIdentities[track.id]);
+      ], accountIdentity: _playbackOwner(_queueAccountIdentities[track.id]));
       if (_closed ||
           request != _request ||
           !effectiveSettings.listenAndDownload) {
@@ -2568,7 +2799,7 @@ class PlayerService {
         return _local(task);
       });
       ++generation;
-      await _commands.synchronized(() async {
+      await _enqueueCommand(() async {
         AppLog.instance.trace(
           "lib/services/player_service.dart::PlayerService.playLocal.closure#1.closure#2",
         );
@@ -2579,7 +2810,7 @@ class PlayerService {
         _queue = [task.track];
         cursor = 0;
         sourceAlbumId = '';
-        await _openCurrent(request, localTaskId: taskId);
+        await _openCurrent(request, userInitiated: true, localTaskId: taskId);
       });
     });
   }
@@ -2596,7 +2827,7 @@ class PlayerService {
       AppLog.instance.trace(
         "lib/services/player_service.dart::PlayerService.pause.closure#1",
       );
-      return _commands.synchronized(() {
+      return _enqueueCommand(() {
         AppLog.instance.trace(
           "lib/services/player_service.dart::PlayerService.pause.closure#1.closure#1",
         );
@@ -2635,7 +2866,7 @@ class PlayerService {
 
       if (AppLog.instance.level == AppLogLevel.debug) _command('resume');
       final request = _newRequest(keepStartPosition: true);
-      await _commands.synchronized(() async {
+      await _enqueueCommand(() async {
         AppLog.instance.trace(
           "lib/services/player_service.dart::PlayerService.resume.closure#1.closure#1",
         );
@@ -2645,34 +2876,44 @@ class PlayerService {
           final selectedPosition = _atEnd ? _endSeekPosition : null;
           await _openCurrent(
             request,
+            userInitiated: true,
             // Completed chapters restart instead of restoring their end marker.
             resumePosition: _atEnd ? selectedPosition ?? 0 : null,
             manualReplay: selectedPosition != null,
+            manualSeekTarget: selectedPosition,
+            outroAtSeek: selectedPosition == null ? null : policy.outroAtSeek,
           );
           return;
         }
-        if (sourceKind != 'local' &&
-            (ledger.needsRestart ||
-                _source!.taskId != null ||
-                await _admission(request, () {
-                      AppLog.instance.trace(
-                        "lib/services/player_service.dart::PlayerService.resume.closure#1.closure#1.closure#1",
-                      );
-                      return _downloaded(current!);
-                    }) !=
-                    null)) {
+        // Failed AVPlayerItems cannot play again. A manual retry opens a new
+        // epoch from the last position, preserving local-only playback.
+        if (_failedAudioEpoch == _epoch ||
+            (sourceKind != 'local' &&
+                (ledger.needsRestart ||
+                    _source!.taskId != null ||
+                    await _admission(request, () {
+                          AppLog.instance.trace(
+                            "lib/services/player_service.dart::PlayerService.resume.closure#1.closure#1.closure#1",
+                          );
+                          return _downloaded(current!);
+                        }) !=
+                        null))) {
           final saved = position;
           await _openCurrent(
             request,
+            userInitiated: true,
+            localTaskId: sourceKind == 'local' ? currentTaskId : null,
             resumePosition: saved,
             manualReplay: _manualChapterPosition,
+            manualSeekTarget: policy.manualSeekTarget,
+            outroAtSeek: policy.outroAtSeek,
           );
           return;
         }
         _official.start('player', current!, playbackIdentity);
         _sleepStopped = false;
         _manualPaused = false;
-        await _driver.play();
+        await _driver.play(userInitiated: true);
         ++_playbackRecoveryRevision;
         error = null;
         _notify();
@@ -2708,7 +2949,7 @@ class PlayerService {
       AppLog.instance.trace(
         "lib/services/player_service.dart::PlayerService._seekTo.closure#1",
       );
-      return _commands.synchronized(() async {
+      return _enqueueCommand(() async {
         AppLog.instance.trace(
           "lib/services/player_service.dart::PlayerService._seekTo.closure#1.closure#1",
         );
@@ -2722,9 +2963,10 @@ class PlayerService {
           if (track == null) return;
           // A future start is a UI intent, never a listening observation.
           duration = track.duration;
-          position = seconds
-              .clamp(0, duration > 0 ? duration : double.infinity)
-              .toDouble();
+          // A restored queue has no open source yet. Capture the settings
+          // now so a later edit cannot change the intent of this seek.
+          policy.start(duration: duration, settings: effectiveSettings);
+          position = policy.manualSeek(seconds);
           _startSeekPosition = position;
           ++_seekRevision;
           _notify();
@@ -2745,7 +2987,13 @@ class PlayerService {
               : null;
         }
         ++_seekRevision;
-        _cloudResumeEpoch = null;
+        _deferredObservation = false;
+        _cloudBaseMs = null;
+        if (_cloudResumeEpoch == _epoch) {
+          _actual = false;
+          _observedAt = 0;
+          _cloudResumeEpoch = null;
+        }
         // Seeking itself is never an actual listening observation or history POST.
         _notify();
       });
@@ -2863,7 +3111,7 @@ class PlayerService {
             await client.resolve(next.id, quality: quality, preferCached: true);
         }
 
-        final identity = libraryIdentity;
+        final identity = _identityForTrack(next);
         if (identity == 'anonymous') {
           await resolve(anonymous);
         } else {
@@ -2885,6 +3133,50 @@ class PlayerService {
     );
   }
 
+  Future<T> _enqueueCommand<T>(FutureOr<T> Function() action) {
+    AppLog.instance.trace(
+      "lib/services/player_service.dart::PlayerService._enqueueCommand",
+    );
+
+    // Later progress must stay behind commands already admitted to the lock.
+    _pendingObservation = null;
+    return _commands.synchronized(action);
+  }
+
+  void _queueObservation(_PendingAudioObservation observation) {
+    AppLog.instance.trace(
+      "lib/services/player_service.dart::PlayerService._queueObservation",
+    );
+
+    final pending = _pendingObservation;
+    if (pending != null && pending.canReplace(observation)) {
+      pending.snapshot = observation.snapshot;
+      return;
+    }
+    // State boundaries and commands keep their ordered slots. Only the latest
+    // waiting progress slot can be refreshed before it starts running.
+    _pendingObservation = observation;
+    _background(() {
+      AppLog.instance.trace(
+        "lib/services/player_service.dart::PlayerService._queueObservation.closure#1",
+      );
+      return _commands.synchronized(() {
+        AppLog.instance.trace(
+          "lib/services/player_service.dart::PlayerService._queueObservation.closure#1.closure#1",
+        );
+        if (identical(_pendingObservation, observation)) {
+          _pendingObservation = null;
+        }
+        return _observe(
+          observation.snapshot,
+          seekRevision: observation.seekRevision,
+          advanceIntent: observation.advanceIntent,
+          stateAlreadyRecorded: observation.stateAlreadyRecorded,
+        );
+      });
+    });
+  }
+
   Future<void> _observe(
     AudioSnapshot snapshot, {
     required int seekRevision,
@@ -2897,14 +3189,18 @@ class PlayerService {
 
     if (_closed || _source == null || snapshot.epoch != _epoch) return;
     if (snapshot.error != null) {
-      final failure = snapshot.failure;
-      if (failure != null) {
-        Error.throwWithStackTrace(
-          failure,
-          snapshot.stackTrace ?? StackTrace.current,
-        );
+      // The driver has already paused. Throwing into _background would send
+      // another pause to the failed item and feed its errors back into Dart.
+      final failure =
+          snapshot.failure ?? XmlyException('audio_device', snapshot.error!);
+      if (!snapshot.failureRecorded) {
+        _recordFailure(failure, snapshot.stackTrace ?? StackTrace.current);
       }
-      throw XmlyException('audio_device', snapshot.error!);
+      _setPlaying(false);
+      buffering = false;
+      error = _message(failure);
+      _notify();
+      return;
     }
     // Billing captured the event at arrival; stale pre-seek positions must not
     // become fresh local/cloud progress when the command queue catches up.
@@ -2917,26 +3213,43 @@ class PlayerService {
       return;
     _setPlaying(snapshot.playing);
     buffering = snapshot.buffering;
-    position = snapshot.position;
-    if ((playing && !buffering) ||
-        (_actual && snapshot.position != _observedPosition)) {
+    // Before the first play, AVPlayer can report zero repeatedly while its
+    // initial seek is pending, even after duration becomes known. Keep the
+    // requested position for retries. Explicit seeks already set position,
+    // including a deliberate return to zero.
+    final openingZero =
+        !_actual &&
+        snapshot.position == 0 &&
+        !snapshot.completed &&
+        (!playing || buffering);
+    if (!openingZero) position = snapshot.position;
+    // A paused seek changes the slider, not the last listening sample.
+    if (!_atEnd &&
+        !_manualPaused &&
+        ((playing && !buffering) || (_actual && snapshot.completed))) {
       _observedAt = _clock().millisecondsSinceEpoch;
+      _observedPosition = snapshot.position;
     }
-    _observedPosition = snapshot.position;
     if (snapshot.duration > 0) duration = snapshot.duration;
     final pendingPosition = _pendingDurationPosition;
     if (pendingPosition != null && snapshot.duration > 0 && !_atEnd) {
       _pendingDurationPosition = null;
       final resumeSource = _pendingResumeSource;
+      final original = _originalResumePosition;
+      _originalResumePosition = null;
       _pendingResumeSource = null;
       // Recheck the saved target against the real duration, not against a
       // position the device may already have advanced beyond while opening.
       final resume = position < pendingPosition ? pendingPosition : position;
       final initial = policy.start(
         duration: duration,
-        resumePosition: resumeSource == null ? resume : pendingPosition,
+        resumePosition: resumeSource == null
+            ? resume
+            : original ?? pendingPosition,
         settings: effectiveSettings,
         manualReplay: _manualChapterPosition,
+        manualSeekTarget: policy.manualSeekTarget,
+        outroAtSeek: policy.outroAtSeek,
         resumeSource: resumeSource,
       );
       position =
@@ -2952,19 +3265,23 @@ class PlayerService {
         return;
       }
     }
-    if (playing && !buffering) _actual = true;
+    if (playing && !buffering && !_manualPaused) _actual = true;
     await ledger.observe(
       playing: playing,
       buffering: buffering,
       speed: rate,
       stateAlreadyRecorded: stateAlreadyRecorded,
     );
-    if (_actual && _cloudResumeEpoch != _epoch)
+    if (_actual && _cloudResumeEpoch != _epoch) {
+      final actual = playing && !buffering && !_manualPaused;
+      if (actual) _deferredObservation = false;
       await _official.observe(
         'player',
         _observedPosition,
-        actual: playing && !buffering,
+        actual: actual,
+        cloudBaseMs: _cloudBaseMs,
       );
+    }
     final sleep = policy.pollSleep();
     if (sleep != null) {
       await _sleep(sleep);
@@ -3024,7 +3341,7 @@ class PlayerService {
       final revision = _sleepRevision;
       _newRequest();
       _pendingSleepRevision = revision;
-      await _commands.synchronized(() async {
+      await _enqueueCommand(() async {
         AppLog.instance.trace(
           "lib/services/player_service.dart::PlayerService.tick.closure#1",
         );
@@ -3035,7 +3352,15 @@ class PlayerService {
       });
       return;
     }
-    await _commands.synchronized(_tick);
+    final pending = _tickFlight;
+    if (pending != null) return pending;
+    final flight = _enqueueCommand(_tick);
+    _tickFlight = flight;
+    try {
+      await flight;
+    } finally {
+      _tickFlight = null;
+    }
   }
 
   Future<void> _tick() async {
@@ -3077,7 +3402,11 @@ class PlayerService {
     await _pause();
     if (_manualPaused || _sleepStopping || intent != _advanceIntent) return;
     if (effectiveSettings.loopMode == 'single') {
-      await _openCurrent(_newRequest(), resumePosition: 0);
+      await _openCurrent(
+        _newRequest(),
+        userInitiated: false,
+        resumePosition: 0,
+      );
       return;
     }
     final mode = effectiveSettings.loopMode;
@@ -3140,7 +3469,7 @@ class PlayerService {
       return;
     }
     if (effectiveSettings.autoNext && cursor + 1 < _queue.length) {
-      await _select(cursor + 1, _newRequest());
+      await _select(cursor + 1, _newRequest(), userInitiated: false);
     }
   }
 
@@ -3193,7 +3522,8 @@ class PlayerService {
 
       try {
         if (!active()) return;
-        final last = snapshot.last;
+        final catalogue = _catalogueOrder(snapshot);
+        final last = catalogue.last;
         final officialPosition = last.officialPosition;
         final candidate = officialPosition ?? xmlyPositive(last.orderNo);
         if (candidate == null) {
@@ -3206,7 +3536,7 @@ class PlayerService {
 
           if ((savedPage != null &&
                   (savedSize == null || position > savedPage * savedSize)) ||
-              snapshot.any((track) {
+              catalogue.any((track) {
                 AppLog.instance.trace(
                   "lib/services/player_service.dart::PlayerService.refreshAlbumTail.closure#1.validateBoundary.closure#1",
                 );
@@ -3238,9 +3568,10 @@ class PlayerService {
             "lib/services/player_service.dart::PlayerService.refreshAlbumTail.closure#1.append",
           );
 
+          final rows = _naturalRows(result.tracks);
           var start = 0;
           if (samePage) {
-            final anchor = result.tracks.indexWhere((track) {
+            final anchor = rows.indexWhere((track) {
               AppLog.instance.trace(
                 "lib/services/player_service.dart::PlayerService.refreshAlbumTail.closure#1.append.closure#1",
               );
@@ -3248,18 +3579,17 @@ class PlayerService {
             });
             if (anchor < 0 ||
                 (officialPosition != null &&
-                    result.tracks[anchor].officialPosition !=
-                        officialPosition)) {
+                    rows[anchor].officialPosition != officialPosition)) {
               throw const XmlyException('catalogue_changed', '专辑末页发生变化，请刷新后重试');
             }
-            previousPosition = result.tracks[anchor].officialPosition!;
+            previousPosition = rows[anchor].officialPosition!;
             validateBoundary(previousPosition);
-            final retained = snapshot.length < anchor + 1
-                ? snapshot.length
+            final retained = catalogue.length < anchor + 1
+                ? catalogue.length
                 : anchor + 1;
             for (var index = 0; index < retained; index++) {
-              final old = snapshot[snapshot.length - retained + index];
-              final fresh = result.tracks[anchor + 1 - retained + index];
+              final old = catalogue[catalogue.length - retained + index];
+              final fresh = rows[anchor + 1 - retained + index];
               if (old.id != fresh.id ||
                   (old.officialPosition != null &&
                       old.officialPosition != fresh.officialPosition)) {
@@ -3274,7 +3604,7 @@ class PlayerService {
           if (result.total < previousPosition) {
             throw const XmlyException('catalogue_changed', '专辑总集数已变化，请刷新重试');
           }
-          for (final track in result.tracks.skip(start)) {
+          for (final track in rows.skip(start)) {
             final order = xmlyPositive(track.orderNo);
             if (!known.add(track.id) ||
                 track.officialPosition! <= previousPosition ||
@@ -3322,7 +3652,7 @@ class PlayerService {
           }
           append(following, samePage: false);
         }
-        await _commands.synchronized(() async {
+        await _enqueueCommand(() async {
           AppLog.instance.trace(
             "lib/services/player_service.dart::PlayerService.refreshAlbumTail.closure#1.closure#4",
           );
@@ -3358,7 +3688,7 @@ class PlayerService {
               active() &&
               _epoch == endEpoch &&
               _endAdvanceIntent == _advanceIntent &&
-              current?.id == last.id &&
+              current?.id == snapshot.last.id &&
               cursor + 1 < _queue.length &&
               !_sleepStopping &&
               !_manualPaused &&
@@ -3373,7 +3703,7 @@ class PlayerService {
               AppLog.instance.trace(
                 "lib/services/player_service.dart::PlayerService.refreshAlbumTail.closure#1.closure#4.closure#1",
               );
-              return _select(cursor + 1, _newRequest());
+              return _select(cursor + 1, _newRequest(), userInitiated: false);
             });
           }
         });
@@ -3486,22 +3816,40 @@ class PlayerService {
     }
   }
 
-  Future<void> _saveProgress({bool terminal = false, bool sync = true}) async {
+  Future<void> _saveProgress({
+    bool terminal = false,
+    bool sync = true,
+    bool releasing = false,
+  }) async {
     AppLog.instance.trace(
       "lib/services/player_service.dart::PlayerService._saveProgress",
     );
 
     final track = current;
     if (track == null || _source == null || !_actual) return;
+    // A live source can still apply its cloud read. On release there is no
+    // later callback, so commit the last real sample with its original base.
+    final provisional = _cloudResumeEpoch == _epoch && !_atEnd;
+    if (provisional && !releasing) return;
     final actualPosition = _observedPosition;
     final identity = playbackIdentity;
+    final completed = _atEnd;
+    final previous = _storedProgress(track, identity: identity);
     final observedAt = _observedAt;
-    final previous = _localProgress(track);
+    if (provisional &&
+        previous != null &&
+        previous.updatedAt > 0 &&
+        (previous.completed ||
+            previous.position > actualPosition ||
+            previous.updatedAt >= observedAt))
+      return;
     if (actualPosition.isFinite &&
         actualPosition >= 0 &&
         actualPosition <= 2147483647 &&
         (previous?.position != actualPosition ||
-            previous?.updatedAt != observedAt)) {
+            previous?.updatedAt != observedAt ||
+            previous?.cloudBaseMs != _cloudBaseMs ||
+            previous?.completed != completed)) {
       await storage.transaction((state) {
         AppLog.instance.trace(
           "lib/services/player_service.dart::PlayerService._saveProgress.closure#1",
@@ -3513,34 +3861,48 @@ class PlayerService {
           );
           return <String, dynamic>{};
         }) as Map;
-        final existing = library['playbackProgress'];
-        final progress = existing is Map
-            ? Map<String, dynamic>.from(existing)
-            : <String, dynamic>{};
-        // Keep recent positions bounded; replacing an entry moves it to the end.
-        progress.remove(track.id);
-        progress[track.id] = {
-          'position': actualPosition,
-          'updatedAt': observedAt,
-        };
-        while (progress.length > 5000) {
-          progress.remove(progress.keys.first);
-        }
-        library['playbackProgress'] = progress;
+        ListeningHistory.save(
+          library,
+          track,
+          actualPosition,
+          observedAt,
+          duration,
+          cloudBaseMs: completed ? null : _cloudBaseMs,
+          completed: completed,
+        );
       });
+      ++_historyRevision;
     }
     _savedAt = _clock().millisecondsSinceEpoch;
-    if (sync && _cloudResumeEpoch != _epoch)
-      await _official.observe('player', actualPosition, terminal: terminal);
+    if (sync && (_cloudResumeEpoch != _epoch || provisional)) {
+      final deferred = _deferredObservation || provisional;
+      await _official.observe(
+        'player',
+        actualPosition,
+        terminal: terminal,
+        actual: deferred,
+        observedAtMs: deferred ? observedAt : null,
+        cloudBaseMs: _cloudBaseMs,
+      );
+      _deferredObservation = false;
+    }
   }
 
-  Future<void> retryHistory() async {
+  Future<int> retryHistory() async {
     AppLog.instance.trace(
       "lib/services/player_service.dart::PlayerService.retryHistory",
     );
 
     try {
-      await _official.flush(retry: true);
+      var superseded = 0;
+      await _official.flush(retry: true, onSuperseded: () => superseded++);
+      // A signed-out account's queue must never be sent using another login.
+      if ((storage.state['officialProgress'] as Map).values.any(
+        (value) => value is Map && value.isNotEmpty,
+      )) {
+        throw const XmlyException('history_pending', '仍有待同步进度，请检查原账号登录状态');
+      }
+      return superseded;
     } finally {
       _notify();
     }
@@ -3572,7 +3934,7 @@ class PlayerService {
     AppLog.instance.trace(
       "lib/services/player_service.dart::PlayerService._updateMasterVolume",
     );
-    return _commands.synchronized(() async {
+    return _enqueueCommand(() async {
       AppLog.instance.trace(
         "lib/services/player_service.dart::PlayerService._updateMasterVolume.closure#1",
       );
@@ -3620,7 +3982,7 @@ class PlayerService {
       AppLog.instance.trace(
         "lib/services/player_service.dart::PlayerService.applySettings.closure#1",
       );
-      return _commands.synchronized(() async {
+      return _enqueueCommand(() async {
         AppLog.instance.trace(
           "lib/services/player_service.dart::PlayerService.applySettings.closure#1.closure#1",
         );
@@ -3707,8 +4069,11 @@ class PlayerService {
           await ledger.stopWatch();
           await _openCurrent(
             request,
+            userInitiated: false,
             resumePosition: saved,
             manualReplay: _manualChapterPosition,
+            manualSeekTarget: policy.manualSeekTarget,
+            outroAtSeek: policy.outroAtSeek,
             startPlaying: wasPlaying,
             confirmedDownload: confirmedDownload,
             allowDownloadConfirmation: false,
@@ -3720,6 +4085,65 @@ class PlayerService {
     return accepted;
   }
 
+  // Editing positions in an album does not move the catalogue boundary.
+  // Only new, out-of-window rows need to be skipped on future page reads.
+  Future<void> _saveQueueEdit(
+    List<Track> next,
+    int index, {
+    Track? inserted,
+    String? accountIdentity,
+    String? removedId,
+    String? editedId,
+    bool sameOwner = true,
+  }) async {
+    final skips = {
+      ..._albumSkips,
+      if (inserted != null) inserted.id,
+      if (removedId != null) removedId,
+    };
+    var page = albumPage;
+    final pageSize = albumPageSize ?? xmlyAlbumPageSize;
+    // Removing the last original row can leave only a chapter that was
+    // brought forward from another page. Use its verified position as anchor.
+    if (queueSource == 'album' &&
+        next.isNotEmpty &&
+        removedId != null &&
+        next.every((t) => skips.contains(t.id))) {
+      final anchor = next[index];
+      final ordinal = anchor.officialPosition;
+      if (ordinal != null &&
+          ordinal == anchor.orderNo &&
+          ordinal <= (albumTotal ?? 0)) {
+        skips.remove(anchor.id);
+        page = (ordinal - 1) ~/ pageSize + 1;
+      }
+    }
+    final keepAlbum =
+        queueSource == 'album' &&
+        sameOwner &&
+        (inserted == null || inserted.albumId == sourceAlbumId) &&
+        next.any((t) => !skips.contains(t.id)) &&
+        next.every((t) => skips.contains(t.id) || t.officialPosition != null);
+    await _saveQueue(
+      next,
+      index,
+      keepAlbum ? sourceAlbumId : '',
+      albumSkips: keepAlbum ? skips : null,
+      page: keepAlbum ? page : null,
+      total: keepAlbum ? albumTotal : null,
+      pageSize: pageSize,
+      accountIdentities: keepAlbum || accountIdentity == null
+          ? null
+          : {
+              for (final t in next)
+                if (_queueAccountIdentities[t.id] case final owner?)
+                  t.id: owner,
+              if (editedId != null) editedId: accountIdentity,
+            },
+    );
+    if (!keepAlbum) sourceAlbumId = '';
+  }
+
   Future<void> playNext(Track track, {String? accountIdentity}) {
     AppLog.instance.trace(
       "lib/services/player_service.dart::PlayerService.playNext",
@@ -3728,7 +4152,7 @@ class PlayerService {
       AppLog.instance.trace(
         "lib/services/player_service.dart::PlayerService.playNext.closure#1",
       );
-      return _commands.synchronized(() async {
+      return _enqueueCommand(() async {
         AppLog.instance.trace(
           "lib/services/player_service.dart::PlayerService.playNext.closure#1.closure#1",
         );
@@ -3748,6 +4172,12 @@ class PlayerService {
         if (existing < 0 && next.length >= xmlyMaxQueueTracks) {
           throw const XmlyException('queue_full', '队列最多 $xmlyMaxQueueTracks 集');
         }
+        final sameOwner =
+            accountIdentity == null ||
+            _playbackOwner(accountIdentity) ==
+                (_playbackOwner(_queueAccountIdentities[track.id]) ??
+                    (queueSource == 'album' ? libraryIdentity : null));
+        if (existing >= 0 && existing == cursor + 1 && sameOwner) return;
         final target = existing < 0 ? track : next.removeAt(existing);
         final index = next.indexWhere((item) {
           AppLog.instance.trace(
@@ -3757,19 +4187,17 @@ class PlayerService {
         });
         next.insert(index + 1, target);
         final cursorIndex = index < 0 ? 0 : index;
-        await _saveQueue(
+        await _saveQueueEdit(
           next,
           cursorIndex,
-          '',
-          accountIdentities: {
-            ..._queueAccountIdentities,
-            if (accountIdentity != null) track.id: accountIdentity,
-          },
+          inserted: existing < 0 ? track : null,
+          editedId: track.id,
+          sameOwner: sameOwner,
+          accountIdentity: accountIdentity,
         );
         _queue = next;
         cursor = cursorIndex;
         if (selected == null) duration = current?.duration ?? 0;
-        sourceAlbumId = '';
         ++generation;
         _notify();
       });
@@ -3784,7 +4212,7 @@ class PlayerService {
       AppLog.instance.trace(
         "lib/services/player_service.dart::PlayerService.addToQueue.closure#1",
       );
-      return _commands.synchronized(() async {
+      return _enqueueCommand(() async {
         AppLog.instance.trace(
           "lib/services/player_service.dart::PlayerService.addToQueue.closure#1.closure#1",
         );
@@ -3806,19 +4234,19 @@ class PlayerService {
         if (_queue.length >= xmlyMaxQueueTracks)
           throw const XmlyException('queue_full', '队列最多 $xmlyMaxQueueTracks 集');
         final next = [..._queue, track], index = cursor < 0 ? 0 : cursor;
-        await _saveQueue(
+        await _saveQueueEdit(
           next,
           index,
-          '',
-          accountIdentities: {
-            ..._queueAccountIdentities,
-            if (accountIdentity != null) track.id: accountIdentity,
-          },
+          inserted: track,
+          editedId: track.id,
+          sameOwner:
+              accountIdentity == null ||
+              _playbackOwner(accountIdentity) == libraryIdentity,
+          accountIdentity: accountIdentity,
         );
         _queue = next;
         cursor = index;
         if (selected == null) duration = current?.duration ?? 0;
-        sourceAlbumId = '';
         ++generation;
         _notify();
       });
@@ -3846,7 +4274,7 @@ class PlayerService {
       // Only removing the current track cancels its pending admission. Editing
       // another row must not abandon a valid automatic or manual track load.
       if (trackId == current?.id) _newRequest();
-      await _commands.synchronized(() async {
+      await _enqueueCommand(() async {
         AppLog.instance.trace(
           "lib/services/player_service.dart::PlayerService.removeQueueItem.closure#1.closure#1",
         );
@@ -3870,11 +4298,11 @@ class PlayerService {
           selected--;
         }
         if (next.isEmpty) selected = -1;
-        await _saveQueue(next, selected, '');
+        await _saveQueueEdit(next, selected, removedId: trackId);
         _queue = next;
         cursor = selected;
-        sourceAlbumId = '';
         if (removedCurrent) {
+          _clearTrackMessages();
           _completedTrackId = null;
           position = 0;
           duration = current?.duration ?? 0;
@@ -3908,7 +4336,7 @@ class PlayerService {
       if (from == to) return;
       final trackId = _queue[from].id, anchorId = _queue[to].id;
       final insertAfter = from < to;
-      await _commands.synchronized(() async {
+      await _enqueueCommand(() async {
         AppLog.instance.trace(
           "lib/services/player_service.dart::PlayerService.moveQueueItem.closure#1.closure#1",
         );
@@ -3943,10 +4371,9 @@ class PlayerService {
           );
           return item.id == selected;
         });
-        await _saveQueue(next, index, '');
+        await _saveQueueEdit(next, index);
         _queue = next;
         cursor = index;
-        sourceAlbumId = '';
         ++generation;
         _notify();
       });
@@ -4007,7 +4434,7 @@ class PlayerService {
           },
         );
       }
-      await _commands.synchronized(() async {
+      await _enqueueCommand(() async {
         AppLog.instance.trace(
           "lib/services/player_service.dart::PlayerService.reverseQueue.closure#1.closure#3",
         );
@@ -4015,16 +4442,7 @@ class PlayerService {
         if (!active()) {
           throw const XmlyException('queue_changed', '播放列表已变化，请重新排序');
         }
-        final byId = {for (final track in tracks) track.id: track};
-        for (final track in _queue) {
-          final candidate = byId[track.id];
-          if (candidate == null ||
-              (source == 'album' &&
-                  track.officialPosition != null &&
-                  candidate.officialPosition != track.officialPosition)) {
-            throw const XmlyException('catalogue_changed', '专辑内容已更新，请重试');
-          }
-        }
+        if (!identical(tracks, _queue)) tracks = _applyAlbumEdits(tracks);
         final next = tracks.reversed.toList();
         final index = next.indexWhere((track) {
           AppLog.instance.trace(
@@ -4064,7 +4482,7 @@ class PlayerService {
 
       if (AppLog.instance.level == AppLogLevel.debug) _command('clearQueue');
       _newRequest();
-      await _commands.synchronized(() async {
+      await _enqueueCommand(() async {
         AppLog.instance.trace(
           "lib/services/player_service.dart::PlayerService.clearQueue.closure#1.closure#1",
         );
@@ -4075,6 +4493,7 @@ class PlayerService {
         cursor = -1;
         sourceAlbumId = '';
         ++generation;
+        _clearTrackMessages();
         _completedTrackId = null;
         position = 0;
         duration = 0;
@@ -4161,6 +4580,8 @@ class PlayerService {
 
     final source = _source;
     _source = null;
+    _deferredObservation = false;
+    _cloudBaseMs = null;
     _cloudResumeEpoch = null;
     await source?.release?.call();
   }
@@ -4181,11 +4602,11 @@ class PlayerService {
             localTarget != null &&
             await _downloaded(localTarget) != null)) {
       await ledger.captureForRestore();
-      await _saveProgress(terminal: true, sync: false);
+      await _saveProgress(releasing: true, terminal: true, sync: false);
     } else {
       try {
         await ledger.observe(playing: false, buffering: buffering, speed: rate);
-        await _saveProgress(terminal: true);
+        await _saveProgress(releasing: true, terminal: true);
         await ledger.stopWatch();
       } on XmlyException catch (error) {
         if (!const {
@@ -4199,7 +4620,7 @@ class PlayerService {
         // A verified local source needs no new debit. Save the watch without
         // changing any pending operation or receipt.
         await ledger.captureForRestore();
-        await _saveProgress(terminal: true, sync: false);
+        await _saveProgress(releasing: true, terminal: true, sync: false);
       }
     }
     await _driver.stop();
@@ -4229,7 +4650,7 @@ class PlayerService {
     }
     if (currentTaskId != taskId) return;
     _newRequest();
-    await _commands.synchronized(() async {
+    await _enqueueCommand(() async {
       AppLog.instance.trace(
         "lib/services/player_service.dart::PlayerService.stopTaskReference.closure#1",
       );
@@ -4251,7 +4672,7 @@ class PlayerService {
     }
     if (_closed) return;
     _newRequest();
-    await _commands.synchronized(() async {
+    await _enqueueCommand(() async {
       AppLog.instance.trace(
         "lib/services/player_service.dart::PlayerService.quiesce.closure#1",
       );

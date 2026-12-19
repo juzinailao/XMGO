@@ -510,9 +510,16 @@ class _DownloadSettingsPageState extends State<DownloadSettingsPage>
           children: [
             const PageHeading('下载偏好'),
             const Text('有效输入会自动保存。'),
-            const SizedBox(height: 16),
-            if (_saving) const LinearProgressIndicator(),
-            if (_error != null)
+            // Fixed slots keep the lazy list from replacing the focused
+            // editor when a debounced save starts or finishes.
+            const SizedBox(height: 12),
+            SizedBox(
+              height: 4,
+              child: _saving ? const LinearProgressIndicator() : null,
+            ),
+            if (_error == null)
+              const SizedBox.shrink()
+            else
               Text(
                 _error!,
                 style: TextStyle(color: Theme.of(context).colorScheme.error),

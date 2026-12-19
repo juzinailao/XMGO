@@ -105,7 +105,7 @@ class XmlyBrowse {
           'intro': _text(row['intro']),
           'tracks': _integer(row['albumTrackCount']) ?? 0,
           'coverLarge': _cover(row['albumCoverPath']),
-          'isPaid': row['isPaid'],
+          ...MediaPrice.fields(row),
         }),
       );
       stats[id] = HomeAlbumStats(

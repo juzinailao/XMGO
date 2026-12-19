@@ -5,6 +5,8 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart' show mapEquals;
 import 'package:flutter/material.dart';
 
+import '../common/widgets/media_title.dart';
+
 import '../common/widgets/glass_dialog.dart';
 
 import '../api/xmly_client.dart';
@@ -1124,8 +1126,9 @@ class _AlbumBulkDownloadPageState extends State<AlbumBulkDownloadPage> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Text(
+                    MediaTitle(
                       track.title.isEmpty ? '声音 ${track.number}' : track.title,
+                      track: track,
                     ),
                     if (cached != null || hint != null) ...[
                       const SizedBox(height: 5),

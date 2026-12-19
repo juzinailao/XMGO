@@ -4,6 +4,8 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
+import '../common/widgets/media_title.dart';
+
 import '../common/widgets/glass_menu.dart';
 
 import '../common/widgets/glass_dialog.dart';
@@ -517,8 +519,9 @@ Future<bool> confirmDownloadBatch(
                             return ListTile(
                               dense: true,
                               contentPadding: EdgeInsets.zero,
-                              title: Text(
+                              title: MediaTitle(
                                 item.track.title,
+                                track: item.track,
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                               ),
@@ -736,7 +739,7 @@ class _DownloadPageState extends State<DownloadPage> {
     final result = <String, bool>{};
     for (final entry in paths.entries) {
       try {
-        result[entry.key] = await File(entry.value).exists();
+        result[entry.key] = await hasAudioFile(entry.value);
       } on FileSystemException catch (error, stack) {
         AppLog.instance.write(
           AppLogLevel.warning,
@@ -1557,7 +1560,10 @@ class _DownloadPageState extends State<DownloadPage> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(job.title),
+              MediaTitle(
+                job.title,
+                album: widget.runtime.albumCache[job.albumId]?.album,
+              ),
               const SizedBox(height: 8),
               Text(_downloadAccountLabel(job.accountIdentity)),
               const SizedBox(height: 8),
@@ -1602,7 +1608,12 @@ class _DownloadPageState extends State<DownloadPage> {
       key: PageStorageKey('download-album-job:${job.id}'),
       minTileHeight: 48,
       tilePadding: EdgeInsets.symmetric(horizontal: compact ? 8 : 16),
-      title: Text(job.title, maxLines: 2, overflow: TextOverflow.ellipsis),
+      title: MediaTitle(
+        job.title,
+        album: widget.runtime.albumCache[job.albumId]?.album,
+        maxLines: 2,
+        overflow: TextOverflow.ellipsis,
+      ),
       subtitle: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -2263,8 +2274,9 @@ class _DownloadPageState extends State<DownloadPage> {
                     size: 52,
                     downloaded: downloaded && completed > 0,
                   ),
-            title: Text(
+            title: MediaTitle(
               title,
+              album: album,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               textAlign: TextAlign.center,
@@ -2390,7 +2402,7 @@ class _DownloadPageState extends State<DownloadPage> {
               downloaded: available,
               size: 44,
             ),
-      title: AdaptiveText(task.track.title),
+      title: MediaTitle(task.track.title, track: task.track, adaptive: true),
       subtitle: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -3001,8 +3013,9 @@ class _DownloadPageState extends State<DownloadPage> {
                     },
             )
           : null,
-      title: Text(
+      title: MediaTitle(
         task.track.title,
+        track: task.track,
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
       ),

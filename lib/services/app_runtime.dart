@@ -802,6 +802,7 @@ class AppRuntime extends ChangeNotifier {
 
   Future<void> restoreBackup(
     ArchiveImport draft, {
+    bool replaceQueue = false,
     Map<String, String> relocatedRoots = const {},
   }) {
     AppLog.instance.trace(
@@ -817,7 +818,11 @@ class AppRuntime extends ChangeNotifier {
       AppLog.instance.trace(
         "lib/services/app_runtime.dart::AppRuntime.restoreBackup.closure#1",
       );
-      return backupArchive.restore(draft, relocatedRoots: relocatedRoots);
+      return backupArchive.restore(
+        draft,
+        relocatedRoots: relocatedRoots,
+        replaceQueue: replaceQueue,
+      );
     });
   }
 

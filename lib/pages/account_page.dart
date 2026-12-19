@@ -11,7 +11,10 @@ import '../common/widgets/app_header.dart';
 import '../api/xmly_login.dart';
 import '../common/widgets/adaptive_text.dart';
 import '../common/widgets/confirmation_dialog.dart';
-import '../common/widgets/logged_network_image.dart';
+import '../common/glass_theme.dart';
+import '../common/window_layout.dart';
+import '../common/widgets/glass_surface.dart';
+import '../common/widgets/account_avatar.dart';
 import '../models/xmly_models.dart';
 import '../services/account_profiles.dart';
 import '../services/account_service.dart';
@@ -19,11 +22,12 @@ import '../services/app_log.dart';
 import '../storage/app_storage.dart';
 import 'geetest_dialog.dart';
 
+part 'account_design.dart';
+part 'account_login.dart';
+
 // Errors at this surface are deliberately mapped by code, never interpolated
 // from raw inputs, transport exceptions, or upstream response messages.
 String _accountError(Object error) {
-  AppLog.instance.trace("lib/pages/account_page.dart::_accountError");
-
   final code = error is XmlyException
       ? error.code
       : error is AccountException
@@ -48,7 +52,6 @@ String _accountError(Object error) {
     'invalid_captcha' || 'captcha_reused' => '安全验证无效或已使用，请重新验证。',
     'challenge_expired' || 'challenge_invalid' => '短信验证已过期或失效，请重新发送。',
     'network' || 'network_error' || 'http_error' => '连接失败或超时，请检查网络。短信不会自动重发。',
-    'uncertain' => '请求结果未知，请先在官方 App 核对，不要重复领取。',
     'unsettled' || 'usage_uncertain' => '听时暂时无法确认，正在自动核对，请稍后再试。',
     'integration_required' => '暂时无法安全切换账号，原账号已保留。',
     'credential_write_failed' => '安全凭据保存失败，原账号已保留。',
@@ -62,8 +65,6 @@ String _accountError(Object error) {
 }
 
 void _recordAccountError(Object error, StackTrace stack) {
-  AppLog.instance.trace("lib/pages/account_page.dart::_recordAccountError");
-
   final code = error is XmlyException
       ? error.code
       : error is AccountException
@@ -90,7 +91,6 @@ void _recordAccountError(Object error, StackTrace stack) {
         'login_required',
         'auth_required',
         'rate_limited',
-        'uncertain',
         'unsettled',
         'usage_uncertain',
         'credential_mismatch',
@@ -119,7 +119,6 @@ Future<bool> _confirm(
   String message, {
   String action = '确认',
 }) {
-  AppLog.instance.trace("lib/pages/account_page.dart::_confirm");
   return showConfirmationDialog(
     context,
     Text(title, maxLines: 1, overflow: TextOverflow.ellipsis),
@@ -152,19 +151,18 @@ class AccountPage extends StatefulWidget {
 
   @override
   State<AccountPage> createState() {
-    AppLog.instance.trace(
-      "lib/pages/account_page.dart::AccountPage.createState",
-    );
     return _AccountPageState();
   }
 }
 
 class _AccountPageState extends State<AccountPage> {
-  XmlyLogin get _login {
-    AppLog.instance.trace(
-      "lib/pages/account_page.dart::_AccountPageState._login.get",
-    );
-    return widget.accounts.smsLogin;
+  final _detailsRevision = ValueNotifier<int>(0);
+  bool _editing = false;
+
+  void _update(VoidCallback update) {
+    if (!mounted) return;
+    setState(update);
+    _detailsRevision.value++;
   }
 
   bool _busy = false;
@@ -172,15 +170,12 @@ class _AccountPageState extends State<AccountPage> {
   late String _viewKey;
 
   String _accountViewKey() {
-    AppLog.instance.trace(
-      "lib/pages/account_page.dart::_AccountPageState._accountViewKey",
-    );
-
     final records = widget.storage.state['accounts'] as Map;
     return jsonEncode([
       widget.accounts.primaryAccountId,
       widget.accounts.activeClient?.identity,
       widget.accounts.accountIds,
+      widget.accounts.missingCredentialAccountIds,
       for (final identity in widget.accounts.accountIds)
         [
           identity,
@@ -194,10 +189,6 @@ class _AccountPageState extends State<AccountPage> {
 
   @override
   void initState() {
-    AppLog.instance.trace(
-      "lib/pages/account_page.dart::_AccountPageState.initState",
-    );
-
     super.initState();
     _viewKey = _accountViewKey();
     widget.updates?.addListener(_changed);
@@ -207,10 +198,6 @@ class _AccountPageState extends State<AccountPage> {
 
   @override
   void didUpdateWidget(covariant AccountPage oldWidget) {
-    AppLog.instance.trace(
-      "lib/pages/account_page.dart::_AccountPageState.didUpdateWidget",
-    );
-
     super.didUpdateWidget(oldWidget);
     if (oldWidget.updates != widget.updates) {
       oldWidget.updates?.removeListener(_changed);
@@ -225,152 +212,75 @@ class _AccountPageState extends State<AccountPage> {
   }
 
   void _changed() {
-    AppLog.instance.trace(
-      "lib/pages/account_page.dart::_AccountPageState._changed",
-    );
-
     if (!mounted) return;
     widget.profiles.refresh();
     final key = _accountViewKey();
     if (key != _viewKey)
-      setState(() {
-        AppLog.instance.trace(
-          "lib/pages/account_page.dart::_AccountPageState._changed.closure#1",
-        );
+      _update(() {
         _viewKey = key;
       });
   }
 
-  void _profilesChanged() => setState(() {});
+  void _profilesChanged() => _update(() {});
 
   @override
   void dispose() {
-    AppLog.instance.trace(
-      "lib/pages/account_page.dart::_AccountPageState.dispose",
-    );
-
     widget.updates?.removeListener(_changed);
     widget.profiles.removeListener(_profilesChanged);
+    _detailsRevision.dispose();
     super.dispose();
   }
 
   Future<void> _run(Future<void> Function() action) {
-    AppLog.instance.trace(
-      "lib/pages/account_page.dart::_AccountPageState._run",
-    );
     return AppLog.instance.runWithErrorScope(() async {
-      AppLog.instance.trace(
-        "lib/pages/account_page.dart::_AccountPageState._run.closure#1",
-      );
-
       if (_busy) return;
-      setState(() {
-        AppLog.instance.trace(
-          "lib/pages/account_page.dart::_AccountPageState._run.closure#1.closure#1",
-        );
-
+      _update(() {
         _busy = true;
         _error = null;
       });
       try {
         await action();
+        if (!mounted) return;
         widget.profiles.refresh();
         widget.onChanged?.call();
       } catch (error, stack) {
         _recordAccountError(error, stack);
         if (mounted)
-          setState(() {
-            AppLog.instance.trace(
-              "lib/pages/account_page.dart::_AccountPageState._run.closure#1.closure#2",
-            );
+          _update(() {
             _error = _accountError(error);
           });
       } finally {
         if (mounted)
-          setState(() {
-            AppLog.instance.trace(
-              "lib/pages/account_page.dart::_AccountPageState._run.closure#1.closure#3",
-            );
+          _update(() {
             _busy = false;
           });
       }
     });
   }
 
-  Future<void> _openImport({String? recoveryIdentity}) async {
-    AppLog.instance.trace(
-      "lib/pages/account_page.dart::_AccountPageState._openImport",
-    );
-
-    final onChanged = widget.onChanged;
-    final changed = await showXmGlassDialog<bool>(
-      context: context,
-      barrierDismissible: false,
-      builder: (_) {
-        AppLog.instance.trace(
-          "lib/pages/account_page.dart::_AccountPageState._openImport.closure#1",
-        );
-        return _CredentialDialog(
-          accounts: widget.accounts,
-          recoveryIdentity: recoveryIdentity,
-        );
-      },
-    );
-    if (changed != true) return;
-    onChanged?.call();
-    if (mounted) {
-      widget.profiles.refresh();
-      setState(() {
-        AppLog.instance.trace(
-          "lib/pages/account_page.dart::_AccountPageState._openImport.closure#2",
-        );
-        _error = null;
-      });
-    }
+  void _signedIn() {
+    if (!mounted) return;
+    widget.profiles.refresh();
+    widget.onChanged?.call();
+    _update(() {
+      _error = null;
+      _editing = false;
+    });
   }
 
-  Future<void> _openSms() async {
-    AppLog.instance.trace(
-      "lib/pages/account_page.dart::_AccountPageState._openSms",
-    );
-
-    final onChanged = widget.onChanged;
-    final changed = await showXmGlassDialog<bool>(
-      context: context,
-      barrierDismissible: false,
-      builder: (_) {
-        AppLog.instance.trace(
-          "lib/pages/account_page.dart::_AccountPageState._openSms.closure#1",
-        );
-        return _SmsLoginDialog(
-          accounts: widget.accounts,
-          dataDirectory: widget.storage.directory,
-          login: _login,
-        );
-      },
-    );
-    if (changed != true) return;
-    onChanged?.call();
-    if (mounted) {
-      widget.profiles.refresh();
-      setState(() {
-        AppLog.instance.trace(
-          "lib/pages/account_page.dart::_AccountPageState._openSms.closure#2",
-        );
-        _error = null;
-      });
+  Future<void> _openLogin({String? recoveryIdentity}) async {
+    if (_busy) return;
+    if (await openAccountLogin(
+      context,
+      widget.accounts,
+      recoveryIdentity: recoveryIdentity,
+    )) {
+      _signedIn();
     }
   }
 
   Future<void> _storeQuota(String identity, Quota quota) {
-    AppLog.instance.trace(
-      "lib/pages/account_page.dart::_AccountPageState._storeQuota",
-    );
     return widget.storage.transaction((state) {
-      AppLog.instance.trace(
-        "lib/pages/account_page.dart::_AccountPageState._storeQuota.closure#1",
-      );
-
       final record = (state['accounts'] as Map)[identity];
       if (record is Map && record['credentialRef'] is String)
         record['quota'] = quota.toJson();
@@ -378,18 +288,8 @@ class _AccountPageState extends State<AccountPage> {
   }
 
   Future<void> _quota(String identity) {
-    AppLog.instance.trace(
-      "lib/pages/account_page.dart::_AccountPageState._quota",
-    );
     return _run(() async {
-      AppLog.instance.trace(
-        "lib/pages/account_page.dart::_AccountPageState._quota.closure#1",
-      );
-
       final quota = await widget.accounts.runWithAccount(identity, (client) {
-        AppLog.instance.trace(
-          "lib/pages/account_page.dart::_AccountPageState._quota.closure#1.closure#1",
-        );
         return widget.queryQuota?.call(identity) ?? client.queryQuota();
       });
       await _storeQuota(identity, quota);
@@ -398,10 +298,6 @@ class _AccountPageState extends State<AccountPage> {
   }
 
   Future<void> _remove(String identity, String uid) async {
-    AppLog.instance.trace(
-      "lib/pages/account_page.dart::_AccountPageState._remove",
-    );
-
     if (!await _confirm(
           context,
           '移除此账号',
@@ -410,879 +306,641 @@ class _AccountPageState extends State<AccountPage> {
         ) ||
         !mounted)
       return;
-    await _run(() {
-      AppLog.instance.trace(
-        "lib/pages/account_page.dart::_AccountPageState._remove.closure#1",
-      );
-      return widget.accounts.remove(identity);
-    });
+    await _run(() => widget.accounts.remove(identity));
+    if (mounted && _error == null) setState(() => _editing = false);
   }
 
-  Widget _account(String identity, Map record) {
-    AppLog.instance.trace(
-      "lib/pages/account_page.dart::_AccountPageState._account",
+  _AccountInfo? _read(String id) {
+    final raw = (widget.storage.state['accounts'] as Map)[id];
+    if (raw is! Map || raw['archived'] == true) return null;
+    final uid = raw['uid'], hint = raw['deviceHint'];
+    Quota? quota = widget.latestQuota?.call(id);
+    if (raw['quota'] case final Map cached) {
+      try {
+        final stored = Quota.fromJson(Map<String, dynamic>.from(cached));
+        if (quota == null || stored.checkedAt.isAfter(quota.checkedAt))
+          quota = stored;
+      } catch (e, st) {
+        AppLog.instance.write(
+          AppLogLevel.warning,
+          'account',
+          'Stored quota unavailable',
+          error: e,
+          stackTrace: st,
+          promptUser: false,
+        );
+      }
+    }
+    return _AccountInfo(
+      id: id,
+      uid: uid is String && RegExp(r'^[0-9]{1,20}$').hasMatch(uid) ? uid : '未知',
+      device:
+          hint is String &&
+              RegExp(r'^(?:\*{4}|…[A-Za-z0-9_.:\-]{4})$').hasMatch(hint)
+          ? hint
+          : '****',
+      primary: widget.accounts.primaryAccountId == id,
+      active: widget.accounts.activeClient?.identity == id,
+      missing: widget.accounts.missingCredentialAccountIds.contains(id),
+      quota: quota,
     );
+  }
 
-    final uid =
-        record['uid'] is String &&
-            RegExp(r'^[0-9]{1,20}$').hasMatch(record['uid'])
-        ? record['uid'] as String
-        : '未知';
-    final rawHint = record['deviceHint'];
-    final hint =
-        rawHint is String &&
-            RegExp(r'^(?:\*{4}|…[A-Za-z0-9_.:\-]{4})$').hasMatch(rawHint)
-        ? rawHint
-        : '****';
-    final primary = widget.accounts.primaryAccountId == identity;
-    final missing = widget.accounts.missingCredentialAccountIds.contains(
-      identity,
-    );
-    final active = widget.accounts.activeClient?.identity == identity;
-    final quota = record['quota'];
-    Quota? verified;
-    try {
-      if (quota is Map)
-        verified = Quota.fromJson(Map<String, dynamic>.from(quota));
-    } catch (error, stack) {
-      AppLog.instance.write(
-        AppLogLevel.warning,
-        'account',
-        'Stored quota unavailable',
-        error: error,
-        stackTrace: stack,
-        promptUser: false,
-      );
-    }
-    final latest = widget.latestQuota?.call(identity);
-    if (latest != null &&
-        (verified == null || latest.checkedAt.isAfter(verified.checkedAt))) {
-      verified = latest;
-    }
-    final remaining = verified?.remainingSeconds;
-    final checked = verified?.checkedAt.toLocal();
-    final avatar = widget.profiles[identity]?.avatarUrl;
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
+  Future<void> _switch(_AccountInfo a) async {
+    final label = a.primary ? '切回主账号' : '设为主账号';
+    if (!await _confirm(
+          context,
+          label,
+          '将使用账号 ${a.uid} 作为默认账号，原账号会保留。',
+          action: '确认切换',
+        ) ||
+        !mounted)
+      return;
+    await _run(() => widget.accounts.setPrimary(a.id));
+  }
+
+  Widget _identity(_AccountInfo a, {bool small = false, bool detail = false}) {
+    final colors = Theme.of(context).colorScheme;
+    final profile = widget.profiles[a.id];
+    final name = profile?.nickname ?? '账号 ${a.uid}';
+    final size = small ? 46.0 : 62.0;
+    final status = a.warning;
+    final badge = a.primary
+        ? '主账号'
+        : a.active
+        ? '当前使用'
+        : null;
+    final text = small
+        ? (status ?? a.duration)
+        : [
+            if (a.missing) '登录失效' else if (a.active) '当前使用',
+            if (profile?.nickname != null) 'ID ${a.uid}',
+          ].join('  ·  ');
+    final deleting = _editing && !detail;
+    final child = Padding(
+      padding: EdgeInsets.symmetric(
+        vertical: small ? 16 : 5,
+        horizontal: small ? 17 : 3,
+      ),
+      child: Row(
+        children: [
+          Container(
+            width: size,
+            height: size,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              boxShadow: [
+                BoxShadow(
+                  color: colors.shadow.withValues(alpha: .11),
+                  blurRadius: 9,
+                  offset: const Offset(0, 3),
+                ),
+              ],
+              border: Border.all(color: colors.surfaceBright, width: 2),
+            ),
+            child: AccountAvatar(signedIn: true, profile: profile),
+          ),
+          const SizedBox(width: 13),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Padding(
-                  padding: const EdgeInsets.only(right: 12),
-                  child: ClipOval(
-                    child: SizedBox.square(
-                      dimension: 40,
-                      child: avatar == null
-                          ? const Icon(Icons.account_circle_outlined, size: 40)
-                          : Image(
-                              image: LoggedNetworkImage(avatar.toString()),
-                              fit: BoxFit.cover,
-                              errorBuilder: (context, error, stack) {
-                                AppLog.instance.trace(
-                                  'lib/pages/account_page.dart::_AccountPageState._account.closure#1',
-                                );
-                                return const Icon(
-                                  Icons.account_circle_outlined,
-                                  size: 40,
-                                );
-                              },
-                            ),
+                Row(
+                  children: [
+                    Flexible(
+                      child: Text(
+                        name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: small ? 16 : 21,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
                     ),
-                  ),
+                    if (badge != null) ...[
+                      const SizedBox(width: 7),
+                      DecoratedBox(
+                        decoration: BoxDecoration(
+                          color: colors.primary.withValues(alpha: .11),
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 7,
+                            vertical: 3,
+                          ),
+                          child: Text(
+                            badge,
+                            style: TextStyle(
+                              fontSize: 11,
+                              color: colors.primary,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
                 ),
-                Expanded(
-                  child: AdaptiveText(
-                    '账号 $uid',
-                    style: Theme.of(context).textTheme.titleMedium,
+                if (text.isNotEmpty) ...[
+                  const SizedBox(height: 4),
+                  Row(
+                    children: [
+                      if (!small && a.active && !a.missing) ...[
+                        const Icon(
+                          Icons.circle,
+                          size: 7,
+                          color: Color(0xff19af7b),
+                        ),
+                        const SizedBox(width: 5),
+                      ],
+                      if (small && status != null) ...[
+                        Icon(
+                          Icons.error_outline,
+                          size: 15,
+                          color: colors.tertiary,
+                        ),
+                        const SizedBox(width: 4),
+                      ],
+                      Expanded(
+                        child: Text(
+                          text,
+                          style: TextStyle(
+                            fontSize: 13,
+                            color: status != null && small
+                                ? colors.tertiary
+                                : colors.onSurfaceVariant,
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
-                ),
-                if (primary)
-                  const Padding(
-                    padding: EdgeInsets.only(left: 8),
-                    child: Chip(label: Text('主账号')),
-                  ),
-                if (active && !primary)
-                  const Padding(
-                    padding: EdgeInsets.only(left: 8),
-                    child: Chip(label: Text('当前使用')),
-                  ),
+                ],
               ],
             ),
-            AdaptiveText('设备 $hint'),
-            const SizedBox(height: 8),
-            if (missing) ...[
-              const Text('安全凭据缺失，可重新导入原账号或移除登录记录。已有资料、下载和扣时记录均已保留。'),
-              const SizedBox(height: 8),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  OutlinedButton.icon(
-                    onPressed: _busy
-                        ? null
-                        : () {
-                            AppLog.instance.trace(
-                              "lib/pages/account_page.dart::_AccountPageState._account.closure#2",
-                            );
-                            _openImport(recoveryIdentity: identity);
-                          },
-                    icon: const Icon(Icons.key),
-                    label: const Text('恢复此账号登录'),
-                  ),
-                  TextButton(
-                    onPressed: _busy
-                        ? null
-                        : () {
-                            AppLog.instance.trace(
-                              "lib/pages/account_page.dart::_AccountPageState._account.closure#3",
-                            );
-                            _remove(identity, uid);
-                          },
-                    child: const Text('移除'),
-                  ),
-                ],
-              ),
-            ] else ...[
-              Text(
-                remaining == null
-                    ? '可用听时：未核验'
-                    : '可用听时：${remaining ~/ 3600} 小时 ${(remaining % 3600) ~/ 60} 分 ${remaining % 60} 秒',
-              ),
-              const Text('有效期：服务端未提供'),
-              if (widget.usageStatus?.call(identity) case final status?)
-                Text(status),
-              if (remaining == 0) const Text('当前没有可用听时，请在官方 App 查看可领取权益。'),
-              if (checked != null)
-                AdaptiveText(
-                  '核验于 ${checked.toString().split('.').first}',
-                  style: Theme.of(context).textTheme.bodySmall,
-                ),
-              const SizedBox(height: 8),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  OutlinedButton.icon(
-                    onPressed: _busy
-                        ? null
-                        : () {
-                            AppLog.instance.trace(
-                              "lib/pages/account_page.dart::_AccountPageState._account.closure#4",
-                            );
-                            _openImport(recoveryIdentity: identity);
-                          },
-                    icon: const Icon(Icons.key),
-                    label: const Text('更新登录'),
-                  ),
-                  if (!primary || !active)
-                    OutlinedButton(
-                      onPressed: _busy
-                          ? null
-                          : () {
-                              AppLog.instance.trace(
-                                "lib/pages/account_page.dart::_AccountPageState._account.closure#5",
-                              );
-                              _run(() {
-                                AppLog.instance.trace(
-                                  "lib/pages/account_page.dart::_AccountPageState._account.closure#5.closure#1",
-                                );
-                                return widget.accounts.setPrimary(identity);
-                              });
-                            },
-                      child: Text(primary ? '切回主账号' : '设为主账号'),
-                    ),
-                  OutlinedButton(
-                    onPressed: _busy
-                        ? null
-                        : () {
-                            AppLog.instance.trace(
-                              "lib/pages/account_page.dart::_AccountPageState._account.closure#6",
-                            );
-                            _quota(identity);
-                          },
-                    child: const Text('查询听时'),
-                  ),
-                  TextButton(
-                    onPressed: _busy
-                        ? null
-                        : () {
-                            AppLog.instance.trace(
-                              "lib/pages/account_page.dart::_AccountPageState._account.closure#9",
-                            );
-                            _remove(identity, uid);
-                          },
-                    child: const Text('移除'),
-                  ),
-                ],
-              ),
-            ],
-          ],
-        ),
+          ),
+          if (!detail)
+            Icon(
+              deleting
+                  ? Icons.remove_circle_outline
+                  : Icons.chevron_right_rounded,
+              color: deleting ? colors.error : colors.outline,
+            ),
+        ],
       ),
+    );
+    if (detail) return child;
+    return InkWell(
+      key: ValueKey('account-${a.id}'),
+      borderRadius: BorderRadius.circular(18),
+      onTap: _busy
+          ? null
+          : () => deleting ? _remove(a.id, a.uid) : _details(a.id),
+      child: child,
     );
   }
 
-  @override
-  Widget build(BuildContext context) {
-    AppLog.instance.trace(
-      "lib/pages/account_page.dart::_AccountPageState.build",
+  Widget _balance(_AccountInfo a, {bool compact = false}) {
+    final seconds = a.quota?.remainingSeconds;
+    final unverified = seconds == null;
+    final status = a.missing ? null : widget.usageStatus?.call(a.id);
+    final time = seconds ?? 0;
+    final title = a.missing
+        ? '登录已失效'
+        : unverified
+        ? '待查询'
+        : time > 0 && time < 60
+        ? '$time 秒'
+        : null;
+    final amountStyle = TextStyle(
+      fontSize: compact ? 42 : 48,
+      height: 1.25,
+      fontWeight: FontWeight.w700,
     );
-
-    _viewKey = _accountViewKey();
-    final records = widget.storage.state['accounts'] as Map;
-    final ids = [
-      ...widget.accounts.accountIds,
-      ...widget.accounts.missingCredentialAccountIds,
-    ];
-    return PopScope(
-      canPop: !_busy,
-      child: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 720),
-          child: ListView(
-            padding: XmGlassPageBody.scrollPadding(
-              context,
-              EdgeInsets.all(MediaQuery.sizeOf(context).width < 320 ? 12 : 20),
-            ),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _Coast(
+          Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const PageHeading('登录与账号'),
-              const SizedBox(height: 14),
-              Card(
-                child: Padding(
-                  padding: const EdgeInsets.all(16),
+              Row(
+                children: [
+                  const Flexible(
+                    child: Text(
+                      '可用听时',
+                      style: TextStyle(fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                  if (!a.missing && !unverified)
+                    IconButton(
+                      tooltip: '刷新听时',
+                      iconSize: 18,
+                      padding: EdgeInsets.zero,
+                      constraints: const BoxConstraints.tightFor(
+                        width: 40,
+                        height: 36,
+                      ),
+                      icon: const Icon(Icons.refresh_rounded),
+                      onPressed: _busy ? null : () => _quota(a.id),
+                    ),
+                ],
+              ),
+              FractionallySizedBox(
+                widthFactor: .65,
+                alignment: Alignment.centerLeft,
+                child: FittedBox(
+                  alignment: Alignment.centerLeft,
+                  fit: BoxFit.scaleDown,
+                  child: title != null
+                      ? Text(
+                          title,
+                          style: const TextStyle(
+                            fontSize: 29,
+                            height: 1.8,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        )
+                      : Text.rich(
+                          TextSpan(
+                            children: [
+                              TextSpan(
+                                text: '${time ~/ 3600}',
+                                style: amountStyle,
+                              ),
+                              const TextSpan(text: ' 小时  '),
+                              TextSpan(
+                                text:
+                                    '${(time % 3600 ~/ 60).toString().padLeft(2, '0')}',
+                                style: amountStyle,
+                              ),
+                              const TextSpan(text: ' 分'),
+                            ],
+                          ),
+                          style: const TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                ),
+              ),
+              if (a.missing || unverified) ...[
+                SizedBox(height: compact ? 6 : 13),
+                _Pill(
+                  a.missing ? '恢复登录' : '查询听时',
+                  _busy
+                      ? null
+                      : () {
+                          if (a.missing) {
+                            _openLogin(recoveryIdentity: a.id);
+                          } else {
+                            _quota(a.id);
+                          }
+                        },
+                  icon: a.missing ? Icons.key_rounded : Icons.refresh,
+                ),
+              ],
+            ],
+          ),
+          compact: compact,
+        ),
+        if (a.missing)
+          const _Note('请用原账号和原设备 ID 恢复登录。已有资料、下载和扣时记录均已保留。')
+        else ...[
+          if (seconds == 0) const _Note('听时已用完，请在官方 App 获取听时。'),
+          if (status != null && (compact || status != '无待同步听时')) _Note(status),
+        ],
+      ],
+    );
+  }
+
+  Future<void> _details(String id) async {
+    if (_busy) return;
+    setState(() => _error = null);
+    final glass = GlassColorTokens(Theme.of(context).colorScheme);
+    Widget content(BuildContext ctx) => ListenableBuilder(
+      listenable: _detailsRevision,
+      builder: (context, _) {
+        final a = _read(id);
+        if (a == null) return const SizedBox.shrink();
+        final colors = Theme.of(context).colorScheme;
+        Future<void> done(Future<void> Function() action) async {
+          await action();
+          if (ctx.mounted &&
+              mounted &&
+              _error == null &&
+              ModalRoute.of(ctx)?.isCurrent == true) {
+            final updated = _read(id);
+            if (updated == null ||
+                (!a.active || !a.primary) && updated.active && updated.primary)
+              Navigator.pop(ctx);
+          }
+        }
+
+        Widget info(IconData icon, String name, String value) => Padding(
+          padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 16),
+          child: Row(
+            children: [
+              Icon(icon, size: 19),
+              const SizedBox(width: 10),
+              Text(name),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  value,
+                  textAlign: TextAlign.right,
+                  style: TextStyle(color: colors.onSurfaceVariant),
+                ),
+              ),
+            ],
+          ),
+        );
+        Widget action(
+          IconData icon,
+          String title,
+          VoidCallback tap, {
+          Color? color,
+        }) => ListTile(
+          enabled: !_busy,
+          textColor: color,
+          iconColor: color,
+          leading: Icon(icon, size: 21),
+          title: Text(title),
+          trailing: const Icon(Icons.chevron_right_rounded, size: 19),
+          onTap: tap,
+        );
+        final checked = a.quota?.checkedAt.toLocal();
+        final s = a.quota?.remainingSeconds;
+        return PopScope(
+          canPop: !_busy,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const SizedBox(height: 9),
+              if (!WindowLayout.of(ctx).tablet)
+                Container(
+                  height: 5,
+                  width: 36,
+                  decoration: BoxDecoration(
+                    color: colors.outlineVariant,
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(14, 2, 14, 2),
+                child: Row(
+                  children: [
+                    const SizedBox(width: 48),
+                    const Expanded(
+                      child: Text(
+                        '账号详情',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          fontWeight: FontWeight.w600,
+                          fontSize: 17,
+                        ),
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: '关闭账号详情',
+                      onPressed: _busy ? null : () => Navigator.maybePop(ctx),
+                      icon: const Icon(Icons.close_rounded, size: 20),
+                    ),
+                  ],
+                ),
+              ),
+              if (_busy) const LinearProgressIndicator(),
+              Flexible(
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.fromLTRB(18, 4, 18, 22),
                   child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      const PageHeading('登录喜马拉雅', section: true),
-                      const SizedBox(height: 8),
-                      const Text('主账号用于默认请求。'),
-                      const SizedBox(height: 10),
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 8,
-                        children: [
-                          FilledButton.icon(
-                            onPressed: _busy ? null : _openImport,
-                            icon: const Icon(Icons.key_rounded),
-                            label: const Text('Cookie 登录'),
-                          ),
-                          FilledButton.tonalIcon(
-                            onPressed: _busy ? null : _openSms,
-                            icon: const Icon(Icons.sms_outlined),
-                            label: const Text('短信登录'),
-                          ),
-                        ],
+                      _identity(a, detail: true),
+                      const SizedBox(height: 12),
+                      _balance(a, compact: true),
+                      if (_error != null) _Note(_error!, error: true),
+                      const SizedBox(height: 13),
+                      _Group(
+                        Column(
+                          children: [
+                            if (!a.missing)
+                              info(
+                                Icons.schedule_rounded,
+                                '上次查询',
+                                checked == null
+                                    ? '未核验'
+                                    : checked.toString().split('.').first,
+                              ),
+                            info(Icons.phone_iphone_rounded, '登录设备', a.device),
+                            if (!a.missing && s != null)
+                              info(
+                                Icons.headphones_rounded,
+                                '剩余听时',
+                                '${s ~/ 3600} 小时 ${s % 3600 ~/ 60} 分 ${s % 60} 秒',
+                              ),
+                            if (!a.missing)
+                              info(Icons.event_outlined, '有效期', '服务端未提供'),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 13),
+                      _Group(
+                        Column(
+                          children: [
+                            if (!a.missing && (!a.primary || !a.active))
+                              action(
+                                Icons.swap_horiz_rounded,
+                                a.primary ? '切回主账号' : '设为主账号',
+                                () => done(() => _switch(a)),
+                                color: colors.primary,
+                              ),
+                            if (!a.missing)
+                              action(
+                                Icons.key_rounded,
+                                '更新登录',
+                                () => _openLogin(recoveryIdentity: a.id),
+                              ),
+                            action(
+                              Icons.delete_outline_rounded,
+                              '移除账号',
+                              () => done(() => _remove(id, a.uid)),
+                              color: colors.error,
+                            ),
+                          ],
+                        ),
                       ),
                     ],
                   ),
                 ),
               ),
-              const SizedBox(height: 12),
-              if (_busy)
-                const Padding(
-                  padding: EdgeInsets.symmetric(vertical: 12),
-                  child: LinearProgressIndicator(),
-                ),
-              if (_error != null)
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 12),
-                  child: Text(
-                    _error!,
-                    style: TextStyle(
-                      color: Theme.of(context).colorScheme.error,
-                    ),
-                  ),
-                ),
-              const SizedBox(height: 12),
-              if (ids.isNotEmpty) ...[
-                const PageHeading('已添加账号', section: true),
-                const SizedBox(height: 8),
-              ],
-              if (ids.isEmpty)
-                const Card(
-                  child: Padding(
-                    padding: EdgeInsets.all(24),
-                    child: Text('还没有登录账号。'),
-                  ),
-                ),
-              for (final id in ids)
-                if (records[id] is Map) _account(id, records[id] as Map),
-              const SizedBox(height: 16),
             ],
           ),
+        );
+      },
+    );
+    if (WindowLayout.of(context).tablet) {
+      await showXmGlassDialog<void>(
+        context: context,
+        builder: (ctx) => XmGlassDialog(
+          insetPadding: const EdgeInsets.symmetric(
+            horizontal: 24,
+            vertical: 22,
+          ),
+          child: SizedBox(width: 414, child: content(ctx)),
         ),
-      ),
-    );
-  }
-}
-
-class _CredentialDialog extends StatefulWidget {
-  const _CredentialDialog({required this.accounts, this.recoveryIdentity});
-  final AccountService accounts;
-  final String? recoveryIdentity;
-  @override
-  State<_CredentialDialog> createState() {
-    AppLog.instance.trace(
-      "lib/pages/account_page.dart::_CredentialDialog.createState",
-    );
-    return _CredentialDialogState();
-  }
-}
-
-class _CredentialDialogState extends State<_CredentialDialog> {
-  final _cookie = TextEditingController();
-  bool _primary = true, _busy = false;
-  String? _error;
-  bool _switchBlocked = false;
-
-  @override
-  void dispose() {
-    AppLog.instance.trace(
-      "lib/pages/account_page.dart::_CredentialDialogState.dispose",
-    );
-
-    _cookie.clear();
-    _cookie.dispose();
-    super.dispose();
-  }
-
-  Future<void> _save() {
-    AppLog.instance.trace(
-      "lib/pages/account_page.dart::_CredentialDialogState._save",
-    );
-    return AppLog.instance.runWithErrorScope(() async {
-      AppLog.instance.trace(
-        "lib/pages/account_page.dart::_CredentialDialogState._save.closure#1",
       );
-
-      if (_busy) return;
-      setState(() {
-        AppLog.instance.trace(
-          "lib/pages/account_page.dart::_CredentialDialogState._save.closure#1.closure#1",
-        );
-
-        _busy = true;
-        _error = null;
-        _switchBlocked = false;
-      });
-      try {
-        final candidate = Credentials.parse(_cookie.text);
-        await widget.accounts.commit(
-          candidate,
-          makePrimary: _primary,
-          recoveryIdentity: widget.recoveryIdentity,
-        );
-        if (mounted) Navigator.pop(context, true);
-      } catch (error, stack) {
-        _recordAccountError(error, stack);
-        if (mounted)
-          setState(() {
-            AppLog.instance.trace(
-              "lib/pages/account_page.dart::_CredentialDialogState._save.closure#1.closure#2",
-            );
-            _error = _accountError(error);
-            _switchBlocked =
-                error is AccountException && error.code == 'unsettled' ||
-                error is XmlyException && error.code == 'usage_uncertain';
-          });
-      } finally {
-        if (mounted)
-          setState(() {
-            AppLog.instance.trace(
-              "lib/pages/account_page.dart::_CredentialDialogState._save.closure#1.closure#3",
-            );
-            _busy = false;
-          });
-      }
-    });
+    } else {
+      await showModalBottomSheet<void>(
+        context: context,
+        useSafeArea: true,
+        isScrollControlled: true,
+        enableDrag: false,
+        backgroundColor: Colors.transparent,
+        elevation: 0,
+        barrierColor: glass.scrim,
+        sheetAnimationStyle: GlassAnimation.panel(context),
+        builder: (ctx) => ConstrainedBox(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.sizeOf(ctx).height * .9,
+          ),
+          child: XmGlassSurface(
+            level: GlassLevel.overlay,
+            radius: GlassRadius.panel,
+            child: SafeArea(top: false, child: content(ctx)),
+          ),
+        ),
+      );
+    }
+    if (mounted && _error != null) setState(() => _error = null);
   }
 
   @override
   Widget build(BuildContext context) {
-    AppLog.instance.trace(
-      "lib/pages/account_page.dart::_CredentialDialogState.build",
+    _viewKey = _accountViewKey();
+    final accounts = widget.accounts;
+    final ids = {
+      ...accounts.accountIds,
+      ...accounts.missingCredentialAccountIds,
+    };
+    final rows = ids.map(_read).whereType<_AccountInfo>().toList();
+    if (rows.isEmpty)
+      return _LoginPage(accounts: accounts, onSuccess: _signedIn);
+    final main = rows.firstWhere((a) => a.primary, orElse: () => rows.first);
+    final others = rows.where((a) => a != main).toList();
+    final left = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _identity(main),
+        const SizedBox(height: 16),
+        _balance(main),
+        if (_error != null && ModalRoute.isCurrentOf(context) != false)
+          _Note(_error!, error: true),
+        if (_busy) const LinearProgressIndicator(),
+        if (!main.active && main.primary && !main.missing)
+          TextButton.icon(
+            onPressed: _busy ? null : () => _switch(main),
+            icon: const Icon(Icons.swap_horiz),
+            label: const Text('切回主账号'),
+          ),
+      ],
+    );
+    final right = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            const Expanded(
+              child: AdaptiveText(
+                '其他账号',
+                style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+              ),
+            ),
+            TextButton.icon(
+              onPressed: _busy ? null : () => _openLogin(),
+              style: TextButton.styleFrom(
+                padding: const EdgeInsets.symmetric(horizontal: 4),
+              ),
+              icon: const Icon(Icons.add_rounded, size: 19),
+              label: const Text('添加账号'),
+            ),
+          ],
+        ),
+        const SizedBox(height: 7),
+        if (others.isNotEmpty) ...[
+          _Group(
+            Column(
+              children: [
+                for (final a in others) ...[
+                  if (a != others.first) const Divider(height: 1, indent: 76),
+                  _identity(a, small: true),
+                ],
+              ],
+            ),
+          ),
+          _Note(_editing ? '选择要移除的账号，已有扣时记录会保留。' : '轻点账号可查看听时或切换主账号'),
+        ] else
+          const _Note('添加其他账号后可在这里切换。'),
+      ],
     );
     return PopScope(
       canPop: !_busy,
-      child: XmGlassAlertDialog(
-        title: Text(
-          widget.recoveryIdentity == null ? 'Cookie 登录' : '恢复原账号登录',
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
+      child: _AccountFrame(
+        title: '账号管理',
+        action: TextButton(
+          onPressed: _busy ? null : () => setState(() => _editing = !_editing),
+          child: Text(_editing ? '完成' : '管理'),
         ),
-        content: SizedBox(
-          width: 480,
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                TextField(
-                  controller: _cookie,
-                  enabled: !_busy,
-                  minLines: 4,
-                  maxLines: 8,
-                  keyboardType: TextInputType.multiline,
-                  autocorrect: false,
-                  enableSuggestions: false,
-                  smartDashesType: SmartDashesType.disabled,
-                  smartQuotesType: SmartQuotesType.disabled,
-                  enableIMEPersonalizedLearning: false,
-                  inputFormatters: [LengthLimitingTextInputFormatter(65536)],
-                  decoration: const InputDecoration(
-                    labelText: 'Cookie',
-                    hintText: '1&_token=UID&令牌; 1&_device=android&设备ID&3.4.10;',
-                    helperText: '可粘贴多行 Cookie 或请求头，自动提取登录字段',
-                    hintMaxLines: 2,
-                    helperMaxLines: 3,
-                    border: OutlineInputBorder(),
-                  ),
+        child: LayoutBuilder(
+          builder: (context, box) {
+            final wide =
+                WindowLayout.of(context).tablet &&
+                box.maxWidth >= 680 &&
+                MediaQuery.textScalerOf(context).scale(16) < 23;
+            if (wide)
+              return Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(child: left),
+                  const SizedBox(width: 30),
+                  Expanded(child: right),
+                ],
+              );
+            return Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 520),
+                child: Column(
+                  children: [left, const SizedBox(height: 21), right],
                 ),
-                if (widget.recoveryIdentity != null)
-                  const Padding(
-                    padding: EdgeInsets.only(top: 12),
-                    child: Text('使用原账号和原设备 ID。恢复后保留主账号选择；结果未知的扣时仍需核对。'),
-                  )
-                else
-                  CheckboxListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: const Text('设为主账号'),
-                    value: _primary,
-                    onChanged: _busy
-                        ? null
-                        : (value) {
-                            AppLog.instance.trace(
-                              "lib/pages/account_page.dart::_CredentialDialogState.build.closure#1",
-                            );
-                            setState(() {
-                              AppLog.instance.trace(
-                                "lib/pages/account_page.dart::_CredentialDialogState.build.closure#1.closure#1",
-                              );
-                              _primary = value!;
-                            });
-                          },
-                  ),
-                if (_error != null)
-                  Text(
-                    _error!,
-                    style: TextStyle(
-                      color: Theme.of(context).colorScheme.error,
-                    ),
-                  ),
-                if (_switchBlocked && widget.recoveryIdentity == null)
-                  const Text('仅添加新账号时，可取消勾选“设为主账号”后重试。'),
-                if (_busy) const LinearProgressIndicator(),
-              ],
-            ),
-          ),
+              ),
+            );
+          },
         ),
-        actions: [
-          TextButton(
-            onPressed: _busy
-                ? null
-                : () {
-                    AppLog.instance.trace(
-                      "lib/pages/account_page.dart::_CredentialDialogState.build.closure#2",
-                    );
-                    Navigator.pop(context);
-                  },
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            onPressed: _busy ? null : _save,
-            child: const Text('核验并保存'),
-          ),
-        ],
       ),
     );
   }
 }
 
-class _SmsLoginDialog extends StatefulWidget {
-  const _SmsLoginDialog({
-    required this.accounts,
-    required this.dataDirectory,
-    required this.login,
+class _AccountInfo {
+  const _AccountInfo({
+    required this.id,
+    required this.uid,
+    required this.device,
+    required this.primary,
+    required this.active,
+    required this.missing,
+    required this.quota,
   });
-  final AccountService accounts;
-  final String dataDirectory;
-  final XmlyLogin login;
-  @override
-  State<_SmsLoginDialog> createState() {
-    AppLog.instance.trace(
-      "lib/pages/account_page.dart::_SmsLoginDialog.createState",
-    );
-    return _SmsLoginDialogState();
-  }
-}
-
-class _SmsLoginDialogState extends State<_SmsLoginDialog> {
-  XmlyLogin get _login {
-    AppLog.instance.trace(
-      "lib/pages/account_page.dart::_SmsLoginDialogState._login.get",
-    );
-    return widget.login;
-  }
-
-  final _phone = TextEditingController(), _code = TextEditingController();
-  final _watch = Stopwatch()..start();
-  Timer? _timer;
-  Duration _expiresAt = Duration.zero;
-  String? _challenge, _error;
-  Credentials? _candidate;
-  bool _busy = false, _committing = false, _primary = true, _cancelled = false;
-  bool _switchBlocked = false;
-
-  int get _cooldown {
-    AppLog.instance.trace(
-      "lib/pages/account_page.dart::_SmsLoginDialogState._cooldown.get",
-    );
-    return _login.smsCooldownSeconds(_phone.text.trim());
-  }
-
-  void _invalidate() {
-    AppLog.instance.trace(
-      "lib/pages/account_page.dart::_SmsLoginDialogState._invalidate",
-    );
-
-    _cancelled = true;
-    _login.clear();
-    _challenge = null;
-    _candidate = null;
-    _phone.clear();
-    _code.clear();
-  }
-
-  @override
-  void initState() {
-    AppLog.instance.trace(
-      "lib/pages/account_page.dart::_SmsLoginDialogState.initState",
-    );
-
-    super.initState();
-    _timer = Timer.periodic(const Duration(seconds: 1), (_) {
-      AppLog.instance.trace(
-        "lib/pages/account_page.dart::_SmsLoginDialogState.initState.closure#1",
-      );
-
-      if (!mounted || _candidate != null) return;
-      if (_challenge != null && _watch.elapsed >= _expiresAt && !_committing) {
-        _login.clear();
-        _challenge = null;
-        _code.clear();
-        _error = '短信验证已过期，请重新发送。';
-      }
-      setState(() {
-        AppLog.instance.trace(
-          "lib/pages/account_page.dart::_SmsLoginDialogState.initState.closure#1.closure#1",
-        );
-      });
-    });
-  }
-
-  @override
-  void dispose() {
-    AppLog.instance.trace(
-      "lib/pages/account_page.dart::_SmsLoginDialogState.dispose",
-    );
-
-    _timer?.cancel();
-    _login.clear();
-    _watch.stop();
-    _challenge = null;
-    _candidate = null;
-    _phone.clear();
-    _code.clear();
-    _phone.dispose();
-    _code.dispose();
-    super.dispose();
-  }
-
-  Future<void> _send() {
-    AppLog.instance.trace(
-      "lib/pages/account_page.dart::_SmsLoginDialogState._send",
-    );
-    return AppLog.instance.runWithErrorScope(() async {
-      AppLog.instance.trace(
-        "lib/pages/account_page.dart::_SmsLoginDialogState._send.closure#1",
-      );
-
-      if (_busy || _cancelled || _candidate != null || _cooldown > 0) return;
-      final mobile = _phone.text.trim();
-      if (!RegExp(r'^\+?[0-9]{6,18}$').hasMatch(mobile)) {
-        setState(() {
-          AppLog.instance.trace(
-            "lib/pages/account_page.dart::_SmsLoginDialogState._send.closure#1.closure#1",
-          );
-          _error = '请输入有效手机号（6–18 位数字，可含国际区号 +）。';
-        });
-        return;
-      }
-      setState(() {
-        AppLog.instance.trace(
-          "lib/pages/account_page.dart::_SmsLoginDialogState._send.closure#1.closure#2",
-        );
-
-        _busy = true;
-        _error = null;
-      });
-      try {
-        final geetest = await GeetestDialog.show(
-          context,
-          captchaId: _login.config()['captcha_id'] as String,
-          dataDirectory: widget.dataDirectory,
-        );
-        if (!mounted || _cancelled || geetest == null) return;
-        if (!await _confirm(
-              context,
-              '发送短信',
-              '向尾号 ${mobile.substring(mobile.length - 4)} 的手机号发送登录验证码？180 秒内不可重发。',
-              action: '发送短信',
-            ) ||
-            !mounted ||
-            _cancelled)
-          return;
-        // Keep the current code usable until the replacement send is confirmed.
-        _login.clear();
-        _challenge = null;
-        _code.clear();
-        final response = await _login.sendSms(mobile, geetest);
-        if (!mounted || _cancelled) return;
-        _challenge = response['challenge_id'] as String;
-        _expiresAt = _watch.elapsed + const Duration(seconds: 600);
-      } catch (error, stack) {
-        _recordAccountError(error, stack);
-        if (mounted)
-          setState(() {
-            AppLog.instance.trace(
-              "lib/pages/account_page.dart::_SmsLoginDialogState._send.closure#1.closure#3",
-            );
-            _error = _accountError(error);
-          });
-      } finally {
-        if (mounted)
-          setState(() {
-            AppLog.instance.trace(
-              "lib/pages/account_page.dart::_SmsLoginDialogState._send.closure#1.closure#4",
-            );
-            _busy = false;
-          });
-      }
-    });
-  }
-
-  Future<void> _verify() {
-    AppLog.instance.trace(
-      "lib/pages/account_page.dart::_SmsLoginDialogState._verify",
-    );
-    return AppLog.instance.runWithErrorScope(() async {
-      AppLog.instance.trace(
-        "lib/pages/account_page.dart::_SmsLoginDialogState._verify.closure#1",
-      );
-
-      final challenge = _challenge;
-      if (_busy || _cancelled || (_candidate == null && challenge == null))
-        return;
-      setState(() {
-        AppLog.instance.trace(
-          "lib/pages/account_page.dart::_SmsLoginDialogState._verify.closure#1.closure#1",
-        );
-
-        _busy = true;
-        _error = null;
-        _switchBlocked = false;
-      });
-      try {
-        var candidate = _candidate;
-        if (candidate == null) {
-          candidate = await _login.verifySms(challenge!, _code.text.trim());
-          if (!mounted || _cancelled) return;
-          _candidate = candidate;
-          _code.clear();
-          _phone.clear();
-          _challenge = null;
-        }
-        setState(() {
-          AppLog.instance.trace(
-            "lib/pages/account_page.dart::_SmsLoginDialogState._verify.closure#1.closure#2",
-          );
-          _committing = true;
-        });
-        await widget.accounts.commit(candidate, makePrimary: _primary);
-        _candidate = null;
-        if (mounted) Navigator.pop(context, true);
-      } catch (error, stack) {
-        _recordAccountError(error, stack);
-        if (mounted)
-          setState(() {
-            AppLog.instance.trace(
-              "lib/pages/account_page.dart::_SmsLoginDialogState._verify.closure#1.closure#3",
-            );
-
-            _error = _accountError(error);
-            _switchBlocked =
-                error is AccountException && error.code == 'unsettled' ||
-                error is XmlyException && error.code == 'usage_uncertain';
-            if (error is XmlyException &&
-                [
-                  'challenge_invalid',
-                  'challenge_expired',
-                ].contains(error.code)) {
-              _challenge = null;
-              _code.clear();
-            }
-          });
-      } finally {
-        if (mounted)
-          setState(() {
-            AppLog.instance.trace(
-              "lib/pages/account_page.dart::_SmsLoginDialogState._verify.closure#1.closure#4",
-            );
-
-            _busy = false;
-            _committing = false;
-          });
-      }
-    });
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    AppLog.instance.trace(
-      "lib/pages/account_page.dart::_SmsLoginDialogState.build",
-    );
-    return PopScope(
-      canPop: !_committing,
-      onPopInvokedWithResult: (didPop, _) {
-        AppLog.instance.trace(
-          "lib/pages/account_page.dart::_SmsLoginDialogState.build.closure#1",
-        );
-
-        if (didPop) _invalidate();
-      },
-      child: XmGlassAlertDialog(
-        title: const Text('短信登录', maxLines: 1, overflow: TextOverflow.ellipsis),
-        content: SizedBox(
-          width: 440,
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text('先完成安全验证，再由你确认发送短信。登录后仍需核验极速版可用听时；失败不替换原账号。'),
-                const SizedBox(height: 16),
-                if (_candidate != null)
-                  const Text('短信验证已完成，可直接重试登录，无需重新发送短信。')
-                else ...[
-                  TextField(
-                    controller: _phone,
-                    enabled: !_busy && _challenge == null,
-                    onChanged: (_) {
-                      AppLog.instance.trace(
-                        "lib/pages/account_page.dart::_SmsLoginDialogState.build.closure#2",
-                      );
-                      setState(() {
-                        AppLog.instance.trace(
-                          "lib/pages/account_page.dart::_SmsLoginDialogState.build.closure#2.closure#1",
-                        );
-                      });
-                    },
-                    autocorrect: false,
-                    enableSuggestions: false,
-                    enableIMEPersonalizedLearning: false,
-                    keyboardType: TextInputType.phone,
-                    inputFormatters: [LengthLimitingTextInputFormatter(19)],
-                    decoration: const InputDecoration(
-                      labelText: '手机号',
-                      border: OutlineInputBorder(),
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  OutlinedButton(
-                    onPressed: _busy || _cooldown > 0 ? null : _send,
-                    child: Text(
-                      _cooldown > 0 ? '$_cooldown 秒后可重发' : '安全验证并发送短信',
-                    ),
-                  ),
-                ],
-                if (_challenge != null) ...[
-                  const SizedBox(height: 12),
-                  TextField(
-                    controller: _code,
-                    enabled: !_busy,
-                    autocorrect: false,
-                    enableSuggestions: false,
-                    enableIMEPersonalizedLearning: false,
-                    keyboardType: TextInputType.number,
-                    inputFormatters: [
-                      FilteringTextInputFormatter.digitsOnly,
-                      LengthLimitingTextInputFormatter(8),
-                    ],
-                    decoration: const InputDecoration(
-                      labelText: '短信验证码',
-                      border: OutlineInputBorder(),
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  const Text('验证码 10 分钟内有效，最多尝试 5 次。'),
-                ],
-                CheckboxListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('设为主账号'),
-                  value: _primary,
-                  onChanged: _busy
-                      ? null
-                      : (value) {
-                          AppLog.instance.trace(
-                            "lib/pages/account_page.dart::_SmsLoginDialogState.build.closure#3",
-                          );
-                          setState(() {
-                            AppLog.instance.trace(
-                              "lib/pages/account_page.dart::_SmsLoginDialogState.build.closure#3.closure#1",
-                            );
-                            _primary = value!;
-                          });
-                        },
-                ),
-                if (_error != null)
-                  Text(
-                    _error!,
-                    style: TextStyle(
-                      color: Theme.of(context).colorScheme.error,
-                    ),
-                  ),
-                if (_switchBlocked)
-                  const Text('仅添加新账号时，可取消勾选“设为主账号”后重试，无需重新发送短信。'),
-                if (_busy) const LinearProgressIndicator(),
-              ],
-            ),
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: _committing
-                ? null
-                : () {
-                    AppLog.instance.trace(
-                      "lib/pages/account_page.dart::_SmsLoginDialogState.build.closure#4",
-                    );
-
-                    _invalidate();
-                    Navigator.pop(context);
-                  },
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            onPressed: _busy || (_challenge == null && _candidate == null)
-                ? null
-                : _verify,
-            child: const Text('验证并登录'),
-          ),
-        ],
-      ),
-    );
+  final String id, uid, device;
+  final bool primary, active, missing;
+  final Quota? quota;
+  String? get warning => missing ? '登录失效' : null;
+  String get duration {
+    final s = quota?.remainingSeconds;
+    if (s == null) return '听时待查询';
+    if (s < 60) return '可用 $s 秒';
+    return '可用 ${s ~/ 3600} 小时 ${s % 3600 ~/ 60} 分';
   }
 }

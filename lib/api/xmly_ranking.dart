@@ -90,7 +90,7 @@ class XmlyRanking {
           'intro': _text(row['description']),
           'tracks': _integer(row['trackCount']) ?? 0,
           'coverLarge': _cover(row['cover']),
-          'isPaid': row['isPaid'],
+          ...MediaPrice.fields(row),
         }),
       );
       stats[id] = HomeAlbumStats(playCount: _integer(row['playCount']));

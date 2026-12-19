@@ -7,10 +7,12 @@ class XmGlassNavigationBar extends StatelessWidget {
   const XmGlassNavigationBar({
     required this.selectedIndex,
     required this.onSelected,
+    this.vertical = false,
     super.key,
   });
 
   final int selectedIndex;
+  final bool vertical;
   final ValueChanged<int> onSelected;
 
   static const _destinations = [
@@ -28,7 +30,11 @@ class XmGlassNavigationBar extends StatelessWidget {
       radius: GlassRadius.navigation,
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 5),
-        child: Row(
+        child: Flex(
+          direction: vertical ? Axis.vertical : Axis.horizontal,
+          crossAxisAlignment: vertical
+              ? CrossAxisAlignment.stretch
+              : CrossAxisAlignment.center,
           children: [
             for (final (index, (label, activeIcon, icon))
                 in _destinations.indexed)
@@ -47,7 +53,9 @@ class XmGlassNavigationBar extends StatelessWidget {
                             vertical: 4,
                           ),
                           shape: const StadiumBorder(),
-                          backgroundColor: Colors.transparent,
+                          backgroundColor: vertical && selectedIndex == index
+                              ? colors.primary.withValues(alpha: .11)
+                              : Colors.transparent,
                           foregroundColor: selectedIndex == index
                               ? colors.primary
                               : palette.inactive,

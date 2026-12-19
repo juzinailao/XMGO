@@ -3,6 +3,8 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 
+import '../common/widgets/media_title.dart';
+
 import '../common/widgets/glass_menu.dart';
 
 import '../common/widgets/glass_dialog.dart';
@@ -19,6 +21,7 @@ import '../common/widgets/confirmation_dialog.dart';
 import '../models/xmly_models.dart';
 import '../services/app_log.dart';
 import '../services/app_runtime.dart';
+import '../services/listening_history.dart';
 import 'catalogue_page.dart';
 import 'download_page.dart' show requestDownloads;
 import 'anchor_following_page.dart';
@@ -254,6 +257,9 @@ class _ListeningPageState extends State<ListeningPage>
   final _search = TextEditingController();
   late final TabController _tabs;
   int _selectedTab = 0;
+  bool? _visible;
+  int _historyRevision = -1;
+  List<ListeningRecord>? _historyRows;
   Timer? _favoriteSearchTimer;
   bool _favoriteSearchPaused = false;
   final _busy = [false, false, false, false];
@@ -457,6 +463,7 @@ class _ListeningPageState extends State<ListeningPage>
     );
 
     _sources.clear();
+    _historyRows = null;
     final accounts = _runtime.accounts;
     final identities = accounts.accountIds.toList();
     identities.sort((a, b) {
@@ -597,6 +604,15 @@ class _ListeningPageState extends State<ListeningPage>
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final visible = TickerMode.valuesOf(context).enabled;
+    final returning = _visible == false && visible;
+    _visible = visible;
+    if (returning && _selectedTab == 2) unawaited(_loadHistory());
+  }
+
+  @override
   void didUpdateWidget(covariant ListeningPage oldWidget) {
     AppLog.instance.trace(
       "lib/pages/listening_page.dart::_ListeningPageState.didUpdateWidget",
@@ -675,7 +691,7 @@ class _ListeningPageState extends State<ListeningPage>
     );
 
     _refreshLibrary();
-    unawaited(_loadHistory());
+    if (_selectedTab == 2) unawaited(_loadHistory());
   }
 
   bool _valid(int section, int request, int epoch, String key) {
@@ -710,6 +726,8 @@ class _ListeningPageState extends State<ListeningPage>
       "lib/pages/listening_page.dart::_ListeningPageState._loadHistory",
     );
 
+    _historyRows = null;
+    if (_busy[2]) return Future.value();
     return _loadSection(2, reset: true);
   }
 
@@ -836,6 +854,7 @@ class _ListeningPageState extends State<ListeningPage>
                 final result = await XmlyHistory(source.client).records();
                 if (!current()) return;
                 source.history = result;
+                _historyRows = null;
                 source.more[2] = false;
               case 3:
                 final page = reset ? 1 : source.pages[3] + 1;
@@ -933,6 +952,7 @@ class _ListeningPageState extends State<ListeningPage>
         );
         _selectedTab = _tabs.index;
       });
+      if (_selectedTab == 2) unawaited(_loadHistory());
     }
     _scheduleFavoriteSearch();
   }
@@ -1318,43 +1338,23 @@ class _ListeningPageState extends State<ListeningPage>
             .contains(_query);
   }
 
-  List<_ListeningRecord> _history() {
-    AppLog.instance.trace(
-      "lib/pages/listening_page.dart::_ListeningPageState._history",
-    );
-
-    final records = <String, _ListeningRecord>{};
-    for (final raw in _cloudHistory) {
-      final track = Track.fromApi({
-        'trackId': raw['track_id'],
-        'albumId': raw['album_id'],
-        'title': raw['title'],
-        'albumTitle': raw['album_title'],
-        'duration': raw['duration'],
-        'cover_url': raw['cover_url'],
-      });
-      final record = _ListeningRecord(
-        track,
-        (raw['position'] as num).toDouble(),
-        ((raw['updated_at'] as num) * 1000).toInt(),
-        raw['accountIdentity'] as String,
+  List<ListeningRecord> _history() {
+    final player = _runtime.player;
+    if (_historyRows == null || _historyRevision != player.historyRevision) {
+      _historyRevision = player.historyRevision;
+      _historyRows = ListeningHistory.merge(
+        libraries: _runtime.storage.state['library'] as Map,
+        accounts: _sources.keys,
+        cloud: _cloudHistory,
+        knownTracks: player.queue.followedBy(
+          _runtime.downloads.tasks.map((task) => task.track),
+        ),
       );
-      if (records[track.id] == null ||
-          record.updatedAt > records[track.id]!.updatedAt) {
-        records[track.id] = record;
-      }
     }
-    return records.values.where((row) {
-      AppLog.instance.trace(
-        "lib/pages/listening_page.dart::_ListeningPageState._history.closure#1",
-      );
-      return _matches(row.track);
-    }).toList()..sort((a, b) {
-      AppLog.instance.trace(
-        "lib/pages/listening_page.dart::_ListeningPageState._history.closure#2",
-      );
-      return b.updatedAt.compareTo(a.updatedAt);
-    });
+    final rows = _historyRows!;
+    return _query.isEmpty
+        ? rows
+        : rows.where((row) => _matches(row.track)).toList();
   }
 
   String _day(int timestamp) {
@@ -1401,12 +1401,14 @@ class _ListeningPageState extends State<ListeningPage>
     );
   }
 
-  Widget _itemTitle(String title) {
+  Widget _itemTitle(String title, {Album? album, Track? track}) {
     AppLog.instance.trace(
       "lib/pages/listening_page.dart::_ListeningPageState._itemTitle",
     );
-    return Text(
+    return MediaTitle(
       title,
+      album: album,
+      track: track,
       maxLines: 2,
       overflow: TextOverflow.ellipsis,
       style: Theme.of(context).textTheme.titleMedium,
@@ -1471,7 +1473,10 @@ class _ListeningPageState extends State<ListeningPage>
       minVerticalPadding: 4,
       horizontalTitleGap: 12,
       leading: compact ? null : CoverImage(uri: track.coverUrl, size: 48),
-      title: _itemTitle(track.title.isEmpty ? track.id : track.title),
+      title: _itemTitle(
+        track.title.isEmpty ? track.id : track.title,
+        track: track,
+      ),
       subtitle: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -1694,7 +1699,11 @@ class _ListeningPageState extends State<ListeningPage>
                 children: [
                   if (!compact) CoverImage(uri: item.album.coverUrl, size: 56),
                   if (!compact) const SizedBox(height: 4),
-                  AdaptiveText(item.album.title),
+                  MediaTitle(
+                    item.album.title,
+                    album: item.album,
+                    adaptive: true,
+                  ),
                 ],
               ),
             ),
@@ -1845,7 +1854,7 @@ class _ListeningPageState extends State<ListeningPage>
           leading: MediaQuery.sizeOf(context).width < 320
               ? null
               : CoverImage(uri: row.album.coverUrl, size: 48),
-          title: _itemTitle(row.album.title),
+          title: _itemTitle(row.album.title, album: row.album),
           subtitle: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -1947,7 +1956,7 @@ class _ListeningPageState extends State<ListeningPage>
       "lib/pages/listening_page.dart::_ListeningPageState._historyTab",
     );
 
-    return _dated<_ListeningRecord>(
+    return _dated<ListeningRecord>(
       _history(),
       (row) {
         AppLog.instance.trace(
@@ -1965,7 +1974,10 @@ class _ListeningPageState extends State<ListeningPage>
           row.track,
           position: row.position,
           accountIdentity: row.identity,
-          accountText: _sources.length > 1 ? _accountLabel(row.identity) : '',
+          accountText:
+              _sources.length > 1 || (_signedIn && row.identity == 'anonymous')
+              ? _accountLabel(row.identity)
+              : '',
           play: () {
             AppLog.instance.trace(
               "lib/pages/listening_page.dart::_ListeningPageState._historyTab.closure#2.closure#1",
@@ -1979,7 +1991,7 @@ class _ListeningPageState extends State<ListeningPage>
               final historyProgress = (
                 position: row.position,
                 updatedAt: row.updatedAt,
-                fromCloud: true,
+                fromCloud: row.fromCloud,
               );
               return row.track.albumId.isEmpty
                   ? _runtime.player.playTrack(
@@ -1991,6 +2003,7 @@ class _ListeningPageState extends State<ListeningPage>
                       row.track.albumId,
                       row.track.id,
                       track: row.track,
+                      allowOfflineHistory: true,
                       historyProgress: historyProgress,
                       accountIdentity: row.identity,
                     );
@@ -1999,11 +2012,7 @@ class _ListeningPageState extends State<ListeningPage>
         );
       },
       headers: [_sectionState(2, _loadHistory)],
-      emptyMessage: !_signedIn
-          ? '登录后查看云历史记录'
-          : _query.isEmpty
-          ? '暂无云历史记录'
-          : '没有匹配的历史记录',
+      emptyMessage: _query.isEmpty ? '暂无收听历史' : '没有匹配的历史记录',
     );
   }
 
@@ -2416,7 +2425,7 @@ class _ListeningPageState extends State<ListeningPage>
             children: [
               _updatesTab(),
               _subscriptionsTab(),
-              _historyTab(),
+              Builder(builder: (_) => _historyTab()),
               _favoritesTab(),
               _bookmarksTab(),
             ],
@@ -2443,19 +2452,6 @@ class _ListeningPageState extends State<ListeningPage>
     _search.dispose();
     super.dispose();
   }
-}
-
-class _ListeningRecord {
-  const _ListeningRecord(
-    this.track,
-    this.position,
-    this.updatedAt,
-    this.identity,
-  );
-  final String identity;
-  final Track track;
-  final double position;
-  final int updatedAt;
 }
 
 class _ListeningAccount {

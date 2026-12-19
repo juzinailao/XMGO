@@ -13,12 +13,14 @@ final class IosAudio: NSObject, FlutterStreamHandler {
   private var speed: Float = 1
   private var wantsPlayback = false
   private var interrupted = false
+  // Keep a denied resume or a disconnected output blocked across item changes.
+  private var requiresManualPlay = false
   private var completed = false
   private var startPosition: Double?
   private var motion = 0
   private var seeking = false
   private var minimumDuration = 0.0
-  private var failure: String?
+  private var itemFailed = false
   private var loadingTimeout: DispatchWorkItem?
   private var ownsSession = false
 
@@ -48,6 +50,7 @@ final class IosAudio: NSObject, FlutterStreamHandler {
     ) { [weak self] notice in
       guard notice.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
         == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue else { return }
+      self?.requiresManualPlay = true
       self?.pause(deactivate: true)
     })
   }
@@ -83,10 +86,18 @@ final class IosAudio: NSObject, FlutterStreamHandler {
       }
       open(url, epoch: id, position: position, duration: expected)
     case "play":
-      wantsPlayback = true
-      activateIfReady()
+      let userInitiated = call.arguments as? Bool == true
+      if userInitiated {
+        // iOS may omit the interruption end. Only a user action can retry early.
+        interrupted = false
+        requiresManualPlay = false
+      }
+      wantsPlayback = !requiresManualPlay
+      activateIfReady(recheckSession: userInitiated)
     case "pause":
       pause(deactivate: true)
+      result(nil)
+      return
     case "stop":
       reset()
     case "seek":
@@ -166,7 +177,7 @@ final class IosAudio: NSObject, FlutterStreamHandler {
   }
 
   private func ready(_ item: AVPlayerItem) {
-    guard player.currentItem === item, failure == nil else { return }
+    guard player.currentItem === item, !itemFailed else { return }
     if item.status == .failed {
       fail("载入音频失败")
       return
@@ -206,27 +217,31 @@ final class IosAudio: NSObject, FlutterStreamHandler {
     }
   }
 
-  private func activateIfReady() {
+  private func activateIfReady(recheckSession: Bool = false) {
     guard wantsPlayback, !interrupted, !completed, !seeking, startPosition == nil,
-          failure == nil, loadingTimeout == nil, player.currentItem?.status == .readyToPlay else { return }
+          !itemFailed, loadingTimeout == nil, player.currentItem?.status == .readyToPlay else { return }
     do {
-      if !ownsSession {
+      if !ownsSession || recheckSession {
         let session = AVAudioSession.sharedInstance()
-        try session.setCategory(.playback, mode: .spokenAudio)
+        if !ownsSession { try session.setCategory(.playback, mode: .spokenAudio) }
         try session.setActive(true)
         ownsSession = true
       }
-      if player.rate != speed { player.playImmediately(atRate: speed) }
+      if recheckSession || player.rate != speed { player.playImmediately(atRate: speed) }
     } catch {
-      fail("无法启用音频输出")
+      // A busy route is retryable. Do not mark the current item as failed.
+      wantsPlayback = false
+      player.pause()
+      releaseSession()
+      emit(error: "无法启用音频输出，请重试")
     }
   }
 
-  private func pause(deactivate: Bool) {
+  private func pause(deactivate: Bool, error: String? = nil) {
     wantsPlayback = false
     player.pause()
     if deactivate { releaseSession() }
-    emit()
+    emit(error: error)
   }
 
   private func releaseSession() {
@@ -246,7 +261,7 @@ final class IosAudio: NSObject, FlutterStreamHandler {
     player.replaceCurrentItem(with: nil)
     completed = false
     seeking = false
-    failure = nil
+    itemFailed = false
     startPosition = nil
     motion += 1
     if deactivate { releaseSession() }
@@ -257,11 +272,20 @@ final class IosAudio: NSObject, FlutterStreamHandler {
     case AVAudioSession.InterruptionType.began.rawValue:
       interrupted = true
       ownsSession = false
+      if #available(iOS 17, *),
+         notice.userInfo?[AVAudioSessionInterruptionReasonKey] as? UInt
+           == AVAudioSession.InterruptionReason.routeDisconnected.rawValue {
+        // Don't resume on the speaker, even if an end notification arrives first.
+        requiresManualPlay = true
+        wantsPlayback = false
+      }
       player.pause()
     case AVAudioSession.InterruptionType.ended.rawValue:
+      guard interrupted else { return } // A newer play request already took over.
       interrupted = false
       let value = notice.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
       if !AVAudioSession.InterruptionOptions(rawValue: value).contains(.shouldResume) {
+        requiresManualPlay = true
         wantsPlayback = false
       }
       activateIfReady()
@@ -272,10 +296,13 @@ final class IosAudio: NSObject, FlutterStreamHandler {
   }
 
   private func fail(_ message: String) {
-    failure = message
+    // Several AVPlayer callbacks can report the same failed item. Keep the
+    // item stopped, but send the error only on the transition into failure.
+    guard !itemFailed else { return }
+    itemFailed = true
     loadingTimeout?.cancel()
     loadingTimeout = nil
-    pause(deactivate: true)
+    pause(deactivate: true, error: message)
   }
 
   private func seconds(_ time: CMTime) -> Double {
@@ -283,11 +310,11 @@ final class IosAudio: NSObject, FlutterStreamHandler {
     return value.isFinite && value >= 0 ? value : 0
   }
 
-  private func emit() {
+  private func emit(error: String? = nil) {
     guard let event else { return }
-    let playing = !seeking && !interrupted && failure == nil
+    let playing = !seeking && !interrupted && !itemFailed
       && player.timeControlStatus == .playing && player.rate > 0
-    let buffering = wantsPlayback && !interrupted && !playing && failure == nil && !completed
+    let buffering = wantsPlayback && !interrupted && !playing && !itemFailed && !completed
     var state: [String: Any] = [
       "epoch": epoch,
       "playing": playing,
@@ -296,7 +323,10 @@ final class IosAudio: NSObject, FlutterStreamHandler {
       "position": seconds(player.currentTime()),
       "duration": seconds(player.currentItem?.duration ?? .zero),
     ]
-    if let failure { state["error"] = failure }
+    if let error {
+      state["error"] = error
+      state["retryInPlace"] = !itemFailed
+    }
     event(state)
   }
 }

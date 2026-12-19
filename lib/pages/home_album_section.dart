@@ -2,6 +2,8 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
+import '../common/widgets/media_title.dart';
+
 import '../api/xmly_experience.dart';
 import '../models/xmly_models.dart';
 import 'catalogue_page.dart';
@@ -194,8 +196,9 @@ class _HomeAlbumCard extends StatelessWidget {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     final ranking = rank != null;
-    final title = Text(
+    final title = MediaTitle(
       album.title,
+      album: album,
       maxLines: 2,
       overflow: TextOverflow.ellipsis,
       style: theme.textTheme.titleMedium?.copyWith(

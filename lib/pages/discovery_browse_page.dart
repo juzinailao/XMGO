@@ -3,6 +3,8 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
+import '../common/widgets/media_title.dart';
+
 import '../api/xmly_anchor.dart' show AnchorProfile;
 import '../api/xmly_discovery.dart';
 import '../api/xmly_experience.dart';
@@ -1516,8 +1518,9 @@ class _RankAlbums extends StatelessWidget {
                           mainAxisAlignment: MainAxisAlignment.center,
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Text(
+                            MediaTitle(
                               album.title,
+                              album: album,
                               maxLines: 2,
                               overflow: TextOverflow.ellipsis,
                               style: Theme.of(context).textTheme.titleSmall,

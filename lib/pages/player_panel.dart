@@ -5,6 +5,8 @@ import 'dart:ui' show ImageFilter;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 
+import '../common/widgets/media_title.dart';
+
 import '../common/widgets/glass_menu.dart';
 
 import 'package:flutter/services.dart';
@@ -12,6 +14,7 @@ import 'package:flutter/services.dart';
 import '../api/xmly_client.dart';
 import '../api/xmly_experience.dart';
 import '../common/glass_theme.dart';
+import '../common/window_layout.dart';
 import '../common/widgets/adaptive_text.dart';
 import '../common/widgets/app_header.dart';
 import '../common/widgets/app_tab_button.dart';
@@ -178,6 +181,97 @@ class PlayerPanelRoute extends MaterialPageRoute<void> {
       'lib/pages/player_panel.dart::PlayerPanelRoute.buildTransitions',
     );
     return _PlayerReturnTransition(route: this, child: child);
+  }
+}
+
+/// Compete with the playback scroll view only for a downward pull at its top.
+/// The comment and manuscript panes keep their own vertical gestures.
+class _PlayerPullDown extends StatelessWidget {
+  const _PlayerPullDown({required this.child});
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final route = ModalRoute.of(context);
+    if (route is! PlayerPanelRoute) return child;
+    final scroll = Scrollable.maybeOf(context, axis: Axis.vertical);
+    return RawGestureDetector(
+      behavior: HitTestBehavior.opaque,
+      excludeFromSemantics: true,
+      gestures: {
+        _PlayerDownDrag: GestureRecognizerFactoryWithHandlers<_PlayerDownDrag>(
+          () => _PlayerDownDrag(route),
+          (drag) => drag
+            ..scroll = scroll
+            ..height = MediaQuery.sizeOf(context).height,
+        ),
+      },
+      child: child,
+    );
+  }
+}
+
+class _PlayerDownDrag extends VerticalDragGestureRecognizer {
+  _PlayerDownDrag(this.route) {
+    dragStartBehavior = DragStartBehavior.down;
+    onlyAcceptDragOnThreshold = true;
+    onStart = (_) {
+      if (!route.isCurrent ||
+          !route.popGestureEnabled ||
+          route.popGestureInProgress)
+        return;
+      distance = 0;
+      route.handleStartBackGesture(progress: 1);
+    };
+    onUpdate = (details) {
+      if (distance == null) return;
+      distance = distance! + details.primaryDelta!;
+      route.handleUpdateBackGestureProgress(
+        progress: (1 - distance! / height).clamp(0.05, 1.0),
+      );
+    };
+    onEnd = (details) {
+      final dy = distance;
+      distance = null;
+      if (dy == null) return;
+      final speed = details.primaryVelocity ?? 0;
+      final threshold = (height * .14).clamp(64.0, 120.0);
+      if (route.isCurrent &&
+          speed > -500 &&
+          (dy >= threshold || (dy >= 40 && speed >= 800))) {
+        route.handleCommitBackGesture();
+      } else {
+        route.handleCancelBackGesture();
+      }
+    };
+  }
+
+  final PlayerPanelRoute route;
+  ScrollableState? scroll;
+  late double height;
+  double? distance;
+
+  @override
+  bool isPointerAllowed(PointerEvent event) =>
+      (scroll?.position.extentBefore ?? 0) == 0 &&
+      super.isPointerAllowed(event);
+
+  @override
+  bool hasSufficientGlobalDistanceToAccept(
+    PointerDeviceKind kind,
+    double? slop,
+  ) =>
+      globalDistanceMoved > 0 &&
+      super.hasSufficientGlobalDistanceToAccept(kind, slop);
+
+  @override
+  void handleEvent(PointerEvent event) {
+    // A cancelled pointer can still produce onEnd after winning the arena.
+    if (event is PointerCancelEvent && distance != null) {
+      distance = null;
+      route.handleCancelBackGesture();
+    }
+    super.handleEvent(event);
   }
 }
 
@@ -368,7 +462,6 @@ class _PlayerPanelState extends State<PlayerPanel> {
   PageController _pages = PageController(keepPage: false);
   final _retiredPages = <PageController>{};
   int _paneCount = 1, _secondaryPage = 1;
-  (int, bool)? _pendingPaneLayout;
   bool _configuredManuscript = true;
   bool _changingPaneLayout = false;
   final _visitedPages = <int>{0};
@@ -380,7 +473,7 @@ class _PlayerPanelState extends State<PlayerPanel> {
   bool _busy = false, _cancelling = false;
   double? _dragPosition;
   int? _dragEpoch;
-  String? _error;
+  ({int epoch, String message})? _error;
   XmlyClient? _favoriteClient;
   String? _favoriteKey, _favoriteTrackId, _favoriteError;
   bool? _favorite;
@@ -426,6 +519,7 @@ class _PlayerPanelState extends State<PlayerPanel> {
     _runtime.addListener(_likeContextChanged);
     _runtime.addListener(_manuscriptContextChanged);
     _runtime.addListener(_creatorContextChanged);
+    _checkAlbumBadge();
     if (widget.expanded) {
       unawaited(_refreshFavorite());
       _refreshLikes();
@@ -450,6 +544,8 @@ class _PlayerPanelState extends State<PlayerPanel> {
       _runtime.addListener(_favoriteContextChanged);
       _runtime.addListener(_likeContextChanged);
       _runtime.addListener(_creatorContextChanged);
+      _badgeTrack = null;
+      _checkAlbumBadge();
       _dragPosition = null;
       _dragEpoch = null;
     }
@@ -571,11 +667,23 @@ class _PlayerPanelState extends State<PlayerPanel> {
           );
   }
 
+  Track? _badgeTrack;
+
+  void _checkAlbumBadge() {
+    final track = _runtime.player.current;
+    if (identical(track, _badgeTrack)) return;
+    _badgeTrack = track;
+    if (track == null || track.albumId.isEmpty) return;
+    unawaited(_runtime.albumCache.refreshBadge(track, _runtime.anonymous));
+  }
+
   void _creatorContextChanged() {
     AppLog.instance.trace(
       'lib/pages/player_panel.dart::_PlayerPanelState._creatorContextChanged',
     );
-    if (!mounted || !widget.expanded) return;
+    if (!mounted) return;
+    _checkAlbumBadge();
+    if (!widget.expanded) return;
     final track = _runtime.player.current;
     if (track?.id != _creatorTrackId || track?.albumId != _creatorAlbumId) {
       unawaited(_refreshCreator());
@@ -829,7 +937,7 @@ class _PlayerPanelState extends State<PlayerPanel> {
     AppLog.instance.trace(
       'lib/pages/player_panel.dart::_PlayerPanelState._pageOrder.get',
     );
-    final secondary = [if (_hasManuscript) 1, 2, 3];
+    final secondary = [if (_hasManuscript) 1, 2];
     return [
       0,
       if (_paneCount == 2) _secondaryPage,
@@ -842,50 +950,31 @@ class _PlayerPanelState extends State<PlayerPanel> {
     AppLog.instance.trace(
       'lib/pages/player_panel.dart::_PlayerPanelState._configurePanes',
     );
-    final layout = (count, _hasManuscript);
-    if (count == _paneCount && _hasManuscript == _configuredManuscript) {
-      _pendingPaneLayout = null;
-      return;
-    }
-    if (layout == _pendingPaneLayout) return;
-    _pendingPaneLayout = layout;
+    if (count == _paneCount && _hasManuscript == _configuredManuscript) return;
+
+    // Use the new viewport fraction for this layout pass. Keeping the old
+    // two-pane controller for even one frame halves the narrow window.
+    final oldPages = _pages;
+    _changingPaneLayout = true;
+    _paneCount = count;
+    _configuredManuscript = _hasManuscript;
+    final installedPages = _pages = PageController(
+      keepPage: false,
+      viewportFraction: 1 / count,
+      initialPage: count == 1 ? _pageOrder.indexOf(_selectedPage) : 0,
+    );
+    if (count == 2) _visitedPages.add(_secondaryPage);
+    _retiredPages.add(oldPages);
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      AppLog.instance.trace(
-        'lib/pages/player_panel.dart::_PlayerPanelState._configurePanes.closure#1',
-      );
-      if (!mounted || _pendingPaneLayout != layout) return;
-      _pendingPaneLayout = null;
-      final oldPages = _pages;
-      _changingPaneLayout = true;
-      setState(() {
-        AppLog.instance.trace(
-          'lib/pages/player_panel.dart::_PlayerPanelState._configurePanes.closure#1.closure#1',
-        );
-        _paneCount = count;
-        _configuredManuscript = _hasManuscript;
-        _pages = PageController(
-          keepPage: false,
-          viewportFraction: 1 / count,
-          initialPage: count == 1 ? _pageOrder.indexOf(_selectedPage) : 0,
-        );
-        if (count == 2) _visitedPages.add(_secondaryPage);
-      });
-      final installedPages = _pages;
-      _retiredPages.add(oldPages);
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        AppLog.instance.trace(
-          'lib/pages/player_panel.dart::_PlayerPanelState._configurePanes.closure#1.closure#2',
-        );
-        if (mounted && identical(_pages, installedPages)) {
-          if (installedPages.hasClients) {
-            installedPages.jumpToPage(
-              count == 1 ? _pageOrder.indexOf(_selectedPage) : 0,
-            );
-          }
-          _changingPaneLayout = false;
+      if (mounted && identical(_pages, installedPages)) {
+        if (installedPages.hasClients) {
+          installedPages.jumpToPage(
+            count == 1 ? _pageOrder.indexOf(_selectedPage) : 0,
+          );
         }
-        if (_retiredPages.remove(oldPages)) oldPages.dispose();
-      });
+        _changingPaneLayout = false;
+      }
+      if (_retiredPages.remove(oldPages)) oldPages.dispose();
     });
   }
 
@@ -1618,7 +1707,10 @@ class _PlayerPanelState extends State<PlayerPanel> {
             AppLog.instance.trace(
               "lib/pages/player_panel.dart::_PlayerPanelState._act.closure#1.closure#2",
             );
-            _error = error.message;
+            _error = (
+              epoch: _runtime.player.playbackEpoch,
+              message: error.message,
+            );
           });
       } catch (error, stack) {
         _recordPlayerPanelError('Player command failed', error, stack);
@@ -1627,7 +1719,10 @@ class _PlayerPanelState extends State<PlayerPanel> {
             AppLog.instance.trace(
               "lib/pages/player_panel.dart::_PlayerPanelState._act.closure#1.closure#3",
             );
-            _error = '操作未完成，请重试';
+            _error = (
+              epoch: _runtime.player.playbackEpoch,
+              message: '操作未完成，请重试',
+            );
           });
       } finally {
         if (mounted)
@@ -1674,7 +1769,10 @@ class _PlayerPanelState extends State<PlayerPanel> {
             AppLog.instance.trace(
               "lib/pages/player_panel.dart::_PlayerPanelState._playPause.closure#1.closure#2",
             );
-            _error = error.message;
+            _error = (
+              epoch: _runtime.player.playbackEpoch,
+              message: error.message,
+            );
           });
       } catch (error, stack) {
         _recordPlayerPanelError('Player pause failed', error, stack);
@@ -1683,7 +1781,10 @@ class _PlayerPanelState extends State<PlayerPanel> {
             AppLog.instance.trace(
               "lib/pages/player_panel.dart::_PlayerPanelState._playPause.closure#1.closure#3",
             );
-            _error = '操作未完成，请重试';
+            _error = (
+              epoch: _runtime.player.playbackEpoch,
+              message: '操作未完成，请重试',
+            );
           });
       } finally {
         if (mounted)
@@ -1766,7 +1867,7 @@ class _PlayerPanelState extends State<PlayerPanel> {
       "lib/pages/player_panel.dart::_PlayerPanelState._queue",
     );
     if (widget.expanded) {
-      _selectPage(3);
+      showPlayerQueue(context, _runtime);
       return;
     }
     showLocalPanel<void>(
@@ -1903,6 +2004,12 @@ class _PlayerPanelState extends State<PlayerPanel> {
 
         final player = _runtime.player;
         final track = player.current;
+        final badgeAlbum = track == null || track.albumId.isEmpty
+            ? null
+            : _runtime.albumCache.badgeAlbum(track.albumId);
+        final cataloguePrice = track == null || track.albumId.isEmpty
+            ? null
+            : _runtime.albumCache.cataloguePrice(track);
         final theme = Theme.of(context);
         final colors = theme.colorScheme;
         final title = track == null
@@ -1919,7 +2026,10 @@ class _PlayerPanelState extends State<PlayerPanel> {
                 .clamp(0.0, max)
                 .toDouble();
         final settings = player.effectiveSettings;
-        final message = _error ?? player.error ?? player.warning;
+        final message =
+            (_error?.epoch == epoch ? _error?.message : null) ??
+            player.error ??
+            player.warning;
         final canPause = player.playing || player.loading;
         final playLabel = player.loading
             ? '取消加载'
@@ -1936,6 +2046,7 @@ class _PlayerPanelState extends State<PlayerPanel> {
                 unawaited(_playPause());
               };
         final coverUrl = track?.coverUrl?.toString();
+        final tablet = WindowLayout.of(context).tablet;
         final phone = MediaQuery.sizeOf(context).width < 600;
         final widePlayer = MediaQuery.sizeOf(context).width >= 920;
         Widget playControl({
@@ -2140,8 +2251,14 @@ class _PlayerPanelState extends State<PlayerPanel> {
                                       crossAxisAlignment:
                                           CrossAxisAlignment.start,
                                       children: [
-                                        AdaptiveText(
+                                        MediaTitle(
                                           album,
+                                          album: badgeAlbum,
+                                          cataloguePrice: cataloguePrice,
+                                          track: track.album.isEmpty
+                                              ? track
+                                              : null,
+                                          adaptive: true,
                                           style: theme.textTheme.titleMedium
                                               ?.copyWith(
                                                 fontWeight: FontWeight.w700,
@@ -2151,8 +2268,20 @@ class _PlayerPanelState extends State<PlayerPanel> {
                                         Row(
                                           children: [
                                             Expanded(
-                                              child: AdaptiveText(
+                                              child: MediaTitle(
                                                 detail,
+                                                album:
+                                                    message == null &&
+                                                        track.album.isNotEmpty
+                                                    ? badgeAlbum
+                                                    : null,
+                                                cataloguePrice: cataloguePrice,
+                                                track:
+                                                    message == null &&
+                                                        track.album.isNotEmpty
+                                                    ? track
+                                                    : null,
+                                                adaptive: true,
                                                 style: theme.textTheme.bodySmall
                                                     ?.copyWith(
                                                       color: message == null
@@ -2233,8 +2362,12 @@ class _PlayerPanelState extends State<PlayerPanel> {
                                         CrossAxisAlignment.start,
                                     mainAxisSize: MainAxisSize.min,
                                     children: [
-                                      AdaptiveText(
+                                      MediaTitle(
                                         title,
+                                        album: badgeAlbum,
+                                        cataloguePrice: cataloguePrice,
+                                        track: track,
+                                        adaptive: true,
                                         style: theme.textTheme.titleSmall
                                             ?.copyWith(
                                               fontWeight: FontWeight.w700,
@@ -2319,6 +2452,9 @@ class _PlayerPanelState extends State<PlayerPanel> {
           );
           return Material(
             color: colors.surfaceContainerLow,
+            borderRadius: tablet
+                ? BorderRadius.circular(GlassRadius.toolbar)
+                : null,
             child: LayoutBuilder(
               builder: (context, constraints) {
                 AppLog.instance.trace(
@@ -2400,8 +2536,11 @@ class _PlayerPanelState extends State<PlayerPanel> {
                             mainAxisSize: MainAxisSize.min,
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Text(
+                              MediaTitle(
                                 title,
+                                album: badgeAlbum,
+                                cataloguePrice: cataloguePrice,
+                                track: track,
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: theme.textTheme.bodyMedium,
@@ -2497,8 +2636,11 @@ class _PlayerPanelState extends State<PlayerPanel> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(
+                  MediaTitle(
                     title,
+                    album: badgeAlbum,
+                    cataloguePrice: cataloguePrice,
+                    track: track,
                     maxLines: 3,
                     overflow: TextOverflow.ellipsis,
                     style: theme.textTheme.headlineMedium?.copyWith(
@@ -2519,8 +2661,12 @@ class _PlayerPanelState extends State<PlayerPanel> {
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           Flexible(
-                            child: AdaptiveText(
+                            child: MediaTitle(
                               track.album.isEmpty ? '查看专辑' : track.album,
+                              album: track.album.isEmpty
+                                  ? null
+                                  : badgeAlbum ?? creatorAlbum,
+                              adaptive: true,
                             ),
                           ),
                           const Icon(Icons.chevron_right_rounded, size: 18),
@@ -2768,158 +2914,166 @@ class _PlayerPanelState extends State<PlayerPanel> {
               ),
           ],
         );
-        final page = Scaffold(
-          appBar: AppHeader(
-            toolbarHeight: 52,
-            leading: IconButton.filledTonal(
-              tooltip: '收起播放器',
-              onPressed: () => Navigator.of(context).maybePop(),
-              icon: const Icon(Icons.keyboard_arrow_down_rounded),
+        // Match the glass bar's inset on both sides of the 48-point controls.
+        const headerInset = 8.0;
+        final header = AppHeader(
+          toolbarHeight: 52,
+          leading: Padding(
+            padding: const EdgeInsetsDirectional.only(start: headerInset),
+            child: Center(
+              child: IconButton.filledTonal(
+                tooltip: '收起播放器',
+                onPressed: () => Navigator.of(context).maybePop(),
+                icon: const Icon(Icons.keyboard_arrow_down_rounded),
+              ),
             ),
-            title: const Text('正在收听'),
-            centerTitle: true,
-            actions: [menu, const SizedBox(width: 10)],
+          ),
+          title: const Text('正在收听'),
+          centerTitle: true,
+          actionsPadding: const EdgeInsetsDirectional.only(end: headerInset),
+          actions: [menu],
+        );
+        final page = Scaffold(
+          appBar: PreferredSize(
+            preferredSize: header.preferredSize,
+            child: _PlayerPullDown(child: header),
           ),
           body: SafeArea(
             top: false,
-            child: Column(
-              children: [
-                if (!phone || _selectedPage != 0)
-                  AppTabStrip(
-                    key: const ValueKey('playerContentTabs'),
-                    children: [
-                      for (final (index, label) in [
-                        if (_paneCount == 1) (0, '播放'),
-                        if (_hasManuscript) (1, '文稿'),
-                        (2, '评论'),
-                        (3, '播放列表'),
-                      ])
-                        AppTabButton(
-                          key: ValueKey(index),
-                          label: label,
-                          selected:
-                              (_paneCount == 2
-                                  ? _secondaryPage
-                                  : _selectedPage) ==
-                              index,
-                          onPressed: () => _selectPage(index),
-                        ),
-                    ],
-                  ),
-                Expanded(
-                  child: LayoutBuilder(
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                AppLog.instance.trace(
+                  "lib/pages/player_panel.dart::_PlayerPanelState.build.closure#1.closure#10",
+                );
+                final minPaneWidth = math.max(
+                  tablet ? 410.0 : 460.0,
+                  MediaQuery.textScalerOf(context).scale(340),
+                );
+                _configurePanes(
+                  (constraints.maxWidth / minPaneWidth).floor().clamp(1, 2),
+                );
+                final order = _pageOrder;
+                final contents = <Widget>[
+                  LayoutBuilder(
                     builder: (context, constraints) {
                       AppLog.instance.trace(
-                        "lib/pages/player_panel.dart::_PlayerPanelState.build.closure#1.closure#10",
+                        "lib/pages/player_panel.dart::_PlayerPanelState.build.closure#1.closure#10.closure#1",
                       );
-                      final minPaneWidth = math.max(
-                        460.0,
-                        MediaQuery.textScalerOf(context).scale(340),
-                      );
-                      _configurePanes(
-                        (constraints.maxWidth / minPaneWidth).floor().clamp(
-                          1,
-                          2,
+                      final horizontal = constraints.maxWidth < 350
+                          ? 12.0
+                          : 30.0;
+                      final coverLimit = tablet
+                          ? 400.0
+                          : (widePlayer ? 280.0 : 320.0);
+                      final coverSize = math.min(
+                        coverLimit,
+                        math.min(
+                          constraints.maxWidth - horizontal * 2,
+                          (constraints.maxHeight - 410).clamp(
+                            132.0,
+                            coverLimit,
+                          ),
                         ),
                       );
-                      final order = _pageOrder;
-                      final contents = <Widget>[
-                        LayoutBuilder(
-                          builder: (context, constraints) {
-                            AppLog.instance.trace(
-                              "lib/pages/player_panel.dart::_PlayerPanelState.build.closure#1.closure#10.closure#1",
-                            );
-                            final horizontal = constraints.maxWidth < 350
-                                ? 12.0
-                                : 30.0;
-                            final coverSize = math.min(
-                              widePlayer ? 280.0 : 320.0,
-                              math.min(
-                                constraints.maxWidth - horizontal * 2,
-                                (constraints.maxHeight - 410).clamp(
-                                  132.0,
-                                  320.0,
+                      return _PlayerArtworkBackground(
+                        url: coverUrl,
+                        child: SingleChildScrollView(
+                          key: const PageStorageKey('playerPlayback'),
+                          primary: false,
+                          child: _PlayerPullDown(
+                            child: Center(
+                              child: ConstrainedBox(
+                                constraints: BoxConstraints(
+                                  maxWidth: 560,
+                                  minHeight: constraints.maxHeight,
                                 ),
-                              ),
-                            );
-                            return _PlayerArtworkBackground(
-                              url: coverUrl,
-                              child: SingleChildScrollView(
-                                key: const PageStorageKey('playerPlayback'),
-                                primary: false,
-                                child: Center(
-                                  child: ConstrainedBox(
-                                    constraints: BoxConstraints(
-                                      maxWidth: 560,
-                                      minHeight: constraints.maxHeight,
-                                    ),
-                                    child: Padding(
-                                      padding: EdgeInsets.fromLTRB(
-                                        horizontal,
-                                        16,
-                                        horizontal,
-                                        20,
-                                      ),
-                                      child: Column(
-                                        mainAxisAlignment:
-                                            MainAxisAlignment.spaceBetween,
-                                        crossAxisAlignment:
-                                            CrossAxisAlignment.stretch,
-                                        children: [
-                                          Center(
-                                            child: DecoratedBox(
-                                              decoration: BoxDecoration(
-                                                borderRadius:
-                                                    BorderRadius.circular(24),
-                                                boxShadow: [
-                                                  BoxShadow(
-                                                    color: colors.shadow
-                                                        .withValues(alpha: .26),
-                                                    blurRadius: 26,
-                                                    offset: const Offset(0, 10),
-                                                  ),
-                                                ],
-                                              ),
-                                              child: _cover(
-                                                coverUrl,
-                                                coverSize,
-                                              ),
+                                child: Padding(
+                                  padding: EdgeInsets.fromLTRB(
+                                    horizontal,
+                                    16,
+                                    horizontal,
+                                    20,
+                                  ),
+                                  child: Column(
+                                    mainAxisAlignment: tablet
+                                        ? MainAxisAlignment.center
+                                        : MainAxisAlignment.spaceBetween,
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.stretch,
+                                    children: [
+                                      Center(
+                                        child: DecoratedBox(
+                                          decoration: BoxDecoration(
+                                            borderRadius: BorderRadius.circular(
+                                              24,
                                             ),
+                                            boxShadow: [
+                                              BoxShadow(
+                                                color: colors.shadow.withValues(
+                                                  alpha: .26,
+                                                ),
+                                                blurRadius: 26,
+                                                offset: const Offset(0, 10),
+                                              ),
+                                            ],
                                           ),
-                                          const SizedBox(height: 20),
-                                          metadata,
-                                          playbackControls,
-                                          if (sleep != null || message != null)
-                                            footer,
-                                        ],
+                                          child: _cover(coverUrl, coverSize),
+                                        ),
                                       ),
-                                    ),
+                                      const SizedBox(height: 20),
+                                      metadata,
+                                      if (tablet) const SizedBox(height: 16),
+                                      playbackControls,
+                                      if (sleep != null || message != null)
+                                        footer,
+                                    ],
                                   ),
                                 ),
                               ),
-                            );
-                          },
+                            ),
+                          ),
                         ),
-                        !_visitedPages.contains(1)
-                            ? const Center(child: CircularProgressIndicator())
-                            : _manuscriptPage(track),
-                        !_visitedPages.contains(2)
-                            ? const Center(child: CircularProgressIndicator())
-                            : track == null
-                            ? const Center(child: Text('尚未选择声音'))
-                            : TrackCommentsPanel(
-                                key: ValueKey((_runtime, track.id)),
-                                runtime: _runtime,
-                                track: track,
-                              ),
-                        !_visitedPages.contains(3)
-                            ? const SizedBox.shrink()
-                            : PlayerQueuePanel(
-                                key: ValueKey(_runtime.player),
-                                runtime: _runtime,
-                              ),
-                      ];
-                      return PrimaryScrollController.none(
+                      );
+                    },
+                  ),
+                  !_visitedPages.contains(1)
+                      ? const Center(child: CircularProgressIndicator())
+                      : _manuscriptPage(track),
+                  !_visitedPages.contains(2)
+                      ? const Center(child: CircularProgressIndicator())
+                      : track == null
+                      ? const Center(child: Text('尚未选择声音'))
+                      : TrackCommentsPanel(
+                          key: ValueKey((_runtime, track.id)),
+                          runtime: _runtime,
+                          track: track,
+                        ),
+                ];
+                return Column(
+                  children: [
+                    if (!phone || _selectedPage != 0)
+                      AppTabStrip(
+                        key: const ValueKey('playerContentTabs'),
+                        children: [
+                          for (final (index, label) in [
+                            if (_paneCount == 1) (0, '播放'),
+                            if (_hasManuscript) (1, '文稿'),
+                            (2, '评论'),
+                          ])
+                            AppTabButton(
+                              key: ValueKey(index),
+                              label: label,
+                              selected:
+                                  (_paneCount == 2
+                                      ? _secondaryPage
+                                      : _selectedPage) ==
+                                  index,
+                              onPressed: () => _selectPage(index),
+                            ),
+                        ],
+                      ),
+                    Expanded(
+                      child: PrimaryScrollController.none(
                         child: ScrollConfiguration(
                           behavior: ScrollConfiguration.of(context).copyWith(
                             dragDevices: {
@@ -2970,11 +3124,11 @@ class _PlayerPanelState extends State<PlayerPanel> {
                             },
                           ),
                         ),
-                      );
-                    },
-                  ),
-                ),
-              ],
+                      ),
+                    ),
+                  ],
+                );
+              },
             ),
           ),
         );

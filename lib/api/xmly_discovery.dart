@@ -580,6 +580,7 @@ class RankBlock {
         if (type == 2) {
           albums.add(
             Album.fromApi({
+              ...MediaPrice.fields(row),
               'id': id,
               'title': _text(row['albumTitle']),
               'cover_url': _coverPath(row['cover']),
@@ -622,6 +623,7 @@ class RankBlock {
 Album _categoryAlbum(Map<String, dynamic> row) {
   AppLog.instance.trace('lib/api/xmly_discovery.dart::_categoryAlbum');
   return Album.fromApi({
+    ...MediaPrice.fields(row),
     'albumId': _id(row['albumId']),
     'title': _text(row['albumTitle']),
     'nickname': _text(row['albumUserNickName']),

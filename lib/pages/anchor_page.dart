@@ -3,6 +3,8 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
+import '../common/widgets/media_title.dart';
+
 import '../common/widgets/app_scrollbar.dart';
 import '../api/xmly_anchor.dart';
 import '../api/xmly_client.dart';
@@ -1594,8 +1596,9 @@ class _AnchorPageState extends State<AnchorPage>
                                       uri: track.coverUrl,
                                       size: 48,
                                     ),
-                                    title: Text(
+                                    title: MediaTitle(
                                       track.title,
+                                      track: track,
                                       maxLines: 2,
                                       overflow: TextOverflow.ellipsis,
                                     ),
@@ -1833,8 +1836,9 @@ class _AnchorAlbumCard extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
+                    MediaTitle(
                       album.title,
+                      album: album,
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                       style: theme.textTheme.titleMedium?.copyWith(

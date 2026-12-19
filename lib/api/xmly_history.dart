@@ -94,6 +94,7 @@ class XmlyHistory {
       'cover_url': raw['itemCoverUrl'],
     }).coverUrl;
     return {
+      ...MediaPrice.fields(raw),
       'track_id': 'xmly:$track',
       'album_id': album,
       'position': position.toDouble(),

@@ -224,7 +224,7 @@ class _PlaybackSpeedControlState extends State<PlaybackSpeedControl> {
                   value: current,
                   min: 0.5,
                   max: 3,
-                  divisions: 50,
+                  divisions: playbackSpeedDivisions,
                   label: _label(current),
                   semanticFormatterCallback: _label,
                   // Keep keyboard focus while saving without admitting a

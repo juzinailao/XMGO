@@ -13,6 +13,7 @@ import '../models/xmly_models.dart';
 import '../storage/app_storage.dart';
 import '../storage/credential_store.dart';
 import 'app_log.dart';
+import 'listening_history.dart';
 import 'download_service.dart' show DownloadStopped;
 
 class AccountException implements Exception {
@@ -525,6 +526,7 @@ class AccountService {
     List<dynamic>? downloads,
     List<dynamic>? downloadAlbums,
     Map<String, dynamic>? queue,
+    bool replaceQueue = false,
     required bool sameOrigin,
   }) {
     AppLog.instance.trace(
@@ -661,12 +663,25 @@ class AccountService {
 
             if (settings != null) state['settings'] = settings;
             (state['settings'] as Map).remove('showRequestFailureBanner');
-            if (library != null) state['library'] = library;
-            if (restoredDownloads != null) {
-              state['downloads'] = restoredDownloads;
-              state['downloadAlbums'] = downloadAlbums ?? <dynamic>[];
+            if (library != null) {
+              state['library'] = ListeningHistory.restore(
+                state['library'] as Map,
+                library,
+              );
             }
-            if (queue != null) state['queue'] = queue;
+            if (restoredDownloads != null) {
+              _mergeDownloads(
+                state,
+                restoredDownloads,
+                downloadAlbums ?? const [],
+                sameOrigin: sameOrigin,
+              );
+            }
+            if (queue != null &&
+                (replaceQueue ||
+                    PlaybackQueue.fromJson(state['queue']).tracks.isEmpty)) {
+              state['queue'] = queue;
+            }
             final records = state['accounts'] as Map<String, dynamic>;
             for (final imported
                 in importedAccounts ?? const <Map<String, dynamic>>[]) {
@@ -772,6 +787,116 @@ class AccountService {
         }
       });
     });
+  }
+
+  // Local task IDs and album jobs are authoritative. In particular, an old
+  // archive must never rewind a page cursor or reconnect a job to another task.
+  static void _mergeDownloads(
+    Map state,
+    List incoming,
+    List jobs, {
+    required bool sameOrigin,
+  }) {
+    final tasks = {
+      for (final task in state['downloads'] as List) task['id'] as String: task,
+    };
+    final albums = {
+      for (final job in state['downloadAlbums'] as List? ?? const [])
+        job['id'] as String: job,
+    };
+    final known = {
+      for (final task in tasks.values)
+        if (task['state'] != 'cancelled' && task['outputMissing'] != true)
+          (task['accountIdentity'], task['track']['id']),
+    };
+    final linked = <String>{
+      for (final job in albums.values)
+        ...(job['taskIds'] as List).cast<String>(),
+    };
+    final added = <String>{};
+    final unlinked = <String>{};
+    for (final task in incoming) {
+      final id = task['id'] as String;
+      final existing = tasks[id];
+      if (existing != null) {
+        if (existing['track']['id'] != task['track']['id']) {
+          throw const AccountException(
+            'archive_invalid',
+            '备份下载任务与本机记录冲突，已取消恢复',
+          );
+        }
+        // Account rotation keeps the task ID. Never reassign its new receipts
+        // or let an imported album take control of the local task.
+        if (existing['accountIdentity'] != task['accountIdentity']) continue;
+        // Repair a child left unattached by a previous merge, but only
+        // within the same local job and never across account rotation.
+        if (sameOrigin &&
+            !linked.contains(id) &&
+            existing['state'] != 'cancelled') {
+          unlinked.add(id);
+        }
+        // _retainLocalDownloads checked this file without trusting archive paths.
+        // If it was lost, restore a paused task instead of a stale completion.
+        if (sameOrigin &&
+            existing['state'] == 'completed' &&
+            task['state'] == 'paused' &&
+            existing['rootDirectory'] == task['rootDirectory']) {
+          tasks[id] = task;
+        }
+        continue;
+      }
+      if (task['state'] != 'cancelled' &&
+          !known.add((task['accountIdentity'], task['track']['id']))) {
+        continue;
+      }
+      tasks[id] = task;
+      added.add(id);
+    }
+    for (final job in jobs) {
+      final id = job['id'] as String;
+      final local = albums[id];
+      final incomingSeen = job['seen'] as List;
+      final priorSeen = local?['seen'] as List? ?? const [];
+      // A page can advance only along the same catalogue prefix. The archive
+      // already validated the page length and the membership of its children.
+      if (local != null) {
+        if (local['albumId'] != job['albumId'] ||
+            local['accountIdentity'] != job['accountIdentity'] ||
+            local['total'] != job['total'] ||
+            local['state'] == 'cancelled')
+          continue;
+        final overlap = priorSeen.length < incomingSeen.length
+            ? priorSeen.length
+            : incomingSeen.length;
+        var compatible = true;
+        for (var i = 0; i < overlap; i++) {
+          if (priorSeen[i] != incomingSeen[i]) {
+            compatible = false;
+            break;
+          }
+        }
+        if (!compatible) continue;
+      }
+      final advance = incomingSeen.length > priorSeen.length;
+      final children = <String>{
+        ...?(local?['taskIds'] as List?)?.cast<String>(),
+        for (final child in (job['taskIds'] as List).cast<String>())
+          if (!linked.contains(child) &&
+              (added.contains(child) ||
+                  local != null && unlinked.contains(child)) &&
+              tasks[child]['track']['album_id'] == job['albumId'])
+            child,
+      };
+      linked.addAll(children);
+      albums[id] = {
+        ...Map<String, dynamic>.from((local ?? job) as Map),
+        if (advance) 'page': job['page'],
+        if (advance) 'seen': incomingSeen,
+        'taskIds': children.toList(),
+      };
+    }
+    state['downloads'] = tasks.values.toList();
+    state['downloadAlbums'] = albums.values.toList();
   }
 
   Future<List<dynamic>> _retainLocalDownloads(List<dynamic> imported) async {
