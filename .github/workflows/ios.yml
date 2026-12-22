@@ -10,13 +10,11 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: xmgo-verification-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
   privacy:
     runs-on: ubuntu-24.04
+    outputs:
+      readme_only: ${{ steps.changes.outputs.readme_only }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -33,9 +31,34 @@ jobs:
           printf '%s  %s\n' 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb "$archive" | sha256sum --check --status
           tar -xzf "$archive" -C "$RUNNER_TEMP" gitleaks
           XMGO_GITLEAKS_BIN="$RUNNER_TEMP/gitleaks" tool/check_source.sh history
+      - name: Check for a README-only change
+        id: changes
+        if: github.event_name == 'push' || github.event_name == 'pull_request'
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          range="$BASE_SHA..$HEAD_SHA"
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            range="$BASE_SHA...$HEAD_SHA"
+          fi
+          # Only skip on an exact match. Missing history and renames still build.
+          files="$RUNNER_TEMP/changed-files"
+          if [[ -n "$BASE_SHA" && -n "$HEAD_SHA" ]] &&
+             git diff --no-renames --name-only -z "$range" -- > "$files" &&
+             printf 'README.md\0' | cmp -s - "$files"; then
+            echo "readme_only=true" >> "$GITHUB_OUTPUT"
+          fi
 
   ios:
     needs: privacy
+    if: needs.privacy.outputs.readme_only != 'true'
+    # A README-only push must not cancel a build already in progress.
+    concurrency:
+      group: xmgo-verification-${{ github.ref }}
+      cancel-in-progress: true
     runs-on: macos-26
     timeout-minutes: 35
     steps:
