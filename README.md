@@ -16,7 +16,7 @@
   · <a href="./CHANGELOG.md">更新日志</a>
 </p>
 
-XMGO 是一个基于 Flutter 的独立 iOS 音频客户端，沿用 XMPlus 的音频业务。
+XMGO 是一个基于 Flutter 的独立 iOS 音频客户端，沿用了 <a href="https://github.com/teikengstudio/XMPlus">XMPlus</a>部分音频业务。
 
 ## 界面预览
 
