@@ -334,7 +334,7 @@ class _AlbumSearchPageState extends State<AlbumSearchPage> {
               albumId,
               track.id,
               track: track,
-              accountIdentity: client.identity,
+              accountIdentity: widget.accountIdentity ?? client.identity,
             );
           }
         case 'download':
@@ -348,12 +348,12 @@ class _AlbumSearchPageState extends State<AlbumSearchPage> {
         case 'next':
           await widget.runtime.player.playNext(
             track,
-            accountIdentity: client.identity,
+            accountIdentity: widget.accountIdentity ?? client.identity,
           );
         case 'queue':
           await widget.runtime.player.addToQueue(
             track,
-            accountIdentity: client.identity,
+            accountIdentity: widget.accountIdentity ?? client.identity,
           );
       }
     } catch (error, stack) {

@@ -10,6 +10,8 @@ import 'package:xmgo/services/account_service.dart';
 import 'package:xmgo/storage/app_storage.dart';
 import 'package:xmgo/storage/credential_store.dart';
 
+import 'support/account_response.dart';
+
 class _Storage extends Fake implements AppStorage {
   @override
   final String directory = '/unused';
@@ -41,7 +43,12 @@ class _Secrets implements CredentialStore {
 }
 
 class _Client extends XmlyClient {
-  _Client(Credentials value) : super(credentials: value);
+  _Client(Credentials value)
+    : super(credentials: value, dio: accountResponse(401));
+  Future<void> expire() async {
+    await super.request('GET', XmlyClient.mobile, '/mobile/v1/album/track/v2');
+  }
+
   int minutes = 206;
   @override
   void attachUrlCache(String directory) {}
@@ -87,6 +94,7 @@ class _Client extends XmlyClient {
 // Only the UI transitions are exercised. No real SMS, WebView or network.
 class _Sms extends Fake implements XmlyLogin {
   int sends = 0;
+  String? renewalDevice;
   @override
   Map<String, dynamic> config() => {'captcha_id': 'fixture'};
   @override
@@ -98,6 +106,7 @@ class _Sms extends Fake implements XmlyLogin {
     String deviceId = '',
   }) async {
     sends++;
+    renewalDevice = deviceId;
     return {'challenge_id': 'demo'};
   }
 
@@ -105,7 +114,12 @@ class _Sms extends Fake implements XmlyLogin {
   Future<Credentials> verifySms(String challengeId, String code) async {
     if (code != '1234')
       throw const XmlyException('sms_verify_rejected', 'invalid');
-    return Credentials(token: '28640195&fixture', deviceId: 'fixture82CF');
+    return Credentials(
+      token: '28640195&fixture',
+      deviceId: renewalDevice?.isNotEmpty == true
+          ? renewalDevice!
+          : 'new-device',
+    );
   }
 
   @override
@@ -116,7 +130,7 @@ class _Sms extends Fake implements XmlyLogin {
 
 class _SmsAccounts extends AccountService {
   _SmsAccounts({required super.storage, required super.secrets})
-    : super(clientFactory: _Client.new);
+    : super(clientFactory: _Client.new, quiesceForRestore: () async {});
   final _mock = _Sms();
   @override
   _Sms get smsLogin => _mock;
@@ -204,6 +218,44 @@ Future<void> _tap(WidgetTester tester, String title) async {
 }
 
 void main() {
+  testWidgets('账号失效后自动更新当前使用标记和缓存听时', (tester) async {
+    final f = _Fixture(sms: true);
+    await f.start(count: 1);
+    await f.show(tester);
+    expect(find.textContaining('当前使用'), findsOneWidget);
+    final rejected = expectLater(
+      f.main.expire(),
+      throwsA(
+        isA<XmlyException>().having((e) => e.code, 'code', 'login_expired'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await rejected;
+    await tester.pumpAndSettle();
+    expect(find.textContaining('当前使用'), findsNothing);
+    expect(find.text('登录已失效'), findsOneWidget);
+    expect(find.byTooltip('刷新听时'), findsNothing);
+    final original = f.main;
+    await _tap(tester, '重新登录');
+    expect(find.text('短信登录'), findsOneWidget);
+    final sms = (f.accounts as _SmsAccounts).smsLogin;
+    final nav = tester.state<NavigatorState>(find.byType(Navigator));
+    await tester.enterText(find.byType(TextField), '100000');
+    await tester.tap(find.text('获取验证码'));
+    await tester.idle();
+    nav.pop(<String, dynamic>{});
+    await tester.pumpAndSettle();
+    await _tap(tester, '发送短信');
+    expect(sms.renewalDevice, original.credentials!.deviceId);
+    await tester.enterText(find.byType(TextField), '1234');
+    await _tap(tester, '验证并登录');
+    expect(f.accounts.accountIds, [original.identity]);
+    expect(f.main, isNot(same(original)));
+    expect(f.main.accountAvailable, isTrue);
+    expect(find.text('登录已失效'), findsNothing);
+    expect(find.textContaining('当前使用'), findsOneWidget);
+  });
+
   testWidgets(
     'first login validates locally, retains fields and commits a verified account',
     (tester) async {

@@ -47,8 +47,13 @@ class _LoginPageState extends State<_LoginPage> {
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    final recovery = widget.recoveryIdentity != null;
-    final showCookie = recovery || _cookie;
+    final identity = widget.recoveryIdentity;
+    final recovery = identity != null;
+    // A missing key must still use the original recovery flow. For a mounted
+    // account, SMS renewal must verify the same user and installation.
+    final cookieOnly =
+        identity != null && !widget.accounts.accountIds.contains(identity);
+    final showCookie = cookieOnly || _cookie;
     final hasAccounts =
         widget.accounts.accountIds.isNotEmpty ||
         widget.accounts.missingCredentialAccountIds.isNotEmpty;
@@ -163,7 +168,7 @@ class _LoginPageState extends State<_LoginPage> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    if (!recovery)
+                    if (!cookieOnly)
                       Container(
                         padding: const EdgeInsets.all(3),
                         decoration: BoxDecoration(
@@ -186,7 +191,7 @@ class _LoginPageState extends State<_LoginPage> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          if (!recovery)
+                          if (!cookieOnly)
                             Offstage(
                               offstage: showCookie,
                               child: ExcludeFocus(
@@ -196,9 +201,10 @@ class _LoginPageState extends State<_LoginPage> {
                                   dataDirectory:
                                       widget.accounts.storage.directory,
                                   login: widget.accounts.smsLogin,
+                                  recoveryIdentity: identity,
                                   onSuccess: widget.onSuccess,
                                   lock: _lock,
-                                  showPrimary: hasAccounts,
+                                  showPrimary: hasAccounts && !recovery,
                                 ),
                               ),
                             ),
@@ -211,7 +217,7 @@ class _LoginPageState extends State<_LoginPage> {
                                 recoveryIdentity: widget.recoveryIdentity,
                                 onSuccess: widget.onSuccess,
                                 lock: _lock,
-                                showPrimary: hasAccounts,
+                                showPrimary: hasAccounts && !recovery,
                               ),
                             ),
                           ),
@@ -388,6 +394,7 @@ class _SmsForm extends StatefulWidget {
   const _SmsForm({
     required this.accounts,
     required this.login,
+    required this.recoveryIdentity,
     required this.dataDirectory,
     required this.onSuccess,
     required this.lock,
@@ -395,6 +402,7 @@ class _SmsForm extends StatefulWidget {
   });
   final AccountService accounts;
   final XmlyLogin login;
+  final String? recoveryIdentity;
   final String dataDirectory;
   final VoidCallback onSuccess;
   final ValueChanged<bool> lock;
@@ -485,7 +493,18 @@ class _SmsFormState extends State<_SmsForm> {
         _login.clear();
         _challenge = null;
         _code.clear();
-        final response = await _login.sendSms(mobile, geetest);
+        final identity = widget.recoveryIdentity;
+        final device = identity == null
+            ? ''
+            : widget.accounts.clientFor(identity).credentials?.deviceId;
+        if (device == null) {
+          throw const AccountException('credential_missing', '请恢复原账号登录');
+        }
+        final response = await _login.sendSms(
+          mobile,
+          geetest,
+          deviceId: device,
+        );
         if (!mounted) return;
         _challenge = response['challenge_id'] as String;
         _expiresAt = _watch.elapsed + const Duration(seconds: 600);
@@ -529,7 +548,11 @@ class _SmsFormState extends State<_SmsForm> {
         setState(() {
           _committing = true;
         });
-        await widget.accounts.commit(candidate, makePrimary: _primary);
+        await widget.accounts.commit(
+          candidate,
+          makePrimary: _primary,
+          recoveryIdentity: widget.recoveryIdentity,
+        );
         _candidate = null;
         if (mounted) widget.onSuccess();
       } catch (error, stack) {
@@ -540,6 +563,11 @@ class _SmsFormState extends State<_SmsForm> {
             _switchBlocked =
                 error is AccountException && error.code == 'unsettled' ||
                 error is XmlyException && error.code == 'usage_uncertain';
+            if (error is AccountException &&
+                error.code == 'credential_mismatch') {
+              _candidate = null;
+              _error = '请使用原账号的手机号重新登录。';
+            }
             if (error is XmlyException &&
                 [
                   'challenge_invalid',

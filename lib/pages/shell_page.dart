@@ -70,6 +70,8 @@ class _ShellPageState extends State<ShellPage> {
     listenable: Listenable.merge([widget.runtime, _profiles]),
     builder: (context, _) {
       final primary = widget.runtime.accounts.primaryAccountId;
+      final available =
+          primary != null && widget.runtime.accounts.isAvailable(primary);
       return IconButton(
         key: ValueKey('shellAccountEntry$tab'),
         tooltip: '打开账号和设置',
@@ -79,8 +81,8 @@ class _ShellPageState extends State<ShellPage> {
         icon: SizedBox.square(
           dimension: 38,
           child: AccountAvatar(
-            signedIn: primary != null,
-            profile: primary == null ? null : _profiles[primary],
+            signedIn: available,
+            profile: available ? _profiles[primary] : null,
           ),
         ),
       );

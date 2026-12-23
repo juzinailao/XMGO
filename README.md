@@ -7,7 +7,7 @@
 <p align="center">XMGO ios 第三方喜马拉雅免费听书 app，跳过广告过程，直接听书</p>
 
 <p align="center">
-  <a href="./CHANGELOG.md">v0.1.1</a> · <code>iOS 15.0+</code> · <a href="./LICENSE">AGPL-3.0-or-later</a>
+  <a href="./CHANGELOG.md">v0.1.2</a> · <code>iOS 15.0+</code> · <a href="./LICENSE">AGPL-3.0-or-later</a>
 </p>
 
 <p align="center">

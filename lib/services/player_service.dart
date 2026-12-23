@@ -172,6 +172,7 @@ class PlayerService {
         ),
       );
     });
+    _sessionEvents = accounts.sessionChanges.listen(_sessionChanged);
     _downloadEvents = downloads.changes.listen((_) {
       AppLog.instance.trace(
         "lib/services/player_service.dart::PlayerService.new.closure#2",
@@ -247,6 +248,15 @@ class PlayerService {
   late final OfficialProgress _official;
   late final StreamSubscription<AudioSnapshot> _driverEvents;
   late final StreamSubscription<void> _downloadEvents;
+  late final StreamSubscription<XmlyClient> _sessionEvents;
+  ({
+    String track,
+    String owner,
+    double? position,
+    bool play,
+    ({double position, int updatedAt, bool fromCloud})? history,
+  })?
+  _loginRetry;
   Timer? _timer;
   Future<void>? _tickFlight;
   int _sleepRevision = 0;
@@ -421,13 +431,55 @@ class PlayerService {
     return _source?.taskId;
   }
 
-  // A guest queue may outlive sign-in. Resolve it when starting playback
-  // without changing persisted owners, existing sources or named accounts.
-  String? _playbackOwner(String? owner) {
-    if (owner != 'anonymous') return owner;
-    final active = accounts.activeClient;
-    return active != null && active.accountAvailable ? active.identity : owner;
+  // Only a still-current blocked play request may be resumed. Do not replace
+  // the queue, replay completed operations or start a download on sign-in.
+  void _sessionChanged(XmlyClient client) {
+    if (_closed || !_loaded || !client.accountAvailable) return;
+    final retry = _loginRetry;
+    if (retry == null ||
+        _source != null ||
+        current?.id != retry.track ||
+        libraryIdentity != client.identity ||
+        !identical(client, currentClient))
+      return;
+    if (retry.owner != 'anonymous' && retry.owner != client.identity) {
+      _loginRetry = null;
+      return;
+    }
+    _loginRetry = null;
+    error = null;
+    status = null;
+    _notify();
+    if (!retry.play || effectiveSettings.listenAndDownload || _sleepStopped)
+      return;
+    final request = _newRequest(keepStartPosition: true);
+    _background(
+      () => _enqueueCommand(() async {
+        if (_closed ||
+            request != _request ||
+            _source != null ||
+            current?.id != retry.track ||
+            accounts.admissionPaused ||
+            !identical(client, currentClient) ||
+            !client.accountAvailable ||
+            effectiveSettings.listenAndDownload ||
+            _sleepStopped)
+          return;
+        await _openCurrent(
+          request,
+          userInitiated: true,
+          resumePosition: retry.position,
+          historyProgress: retry.history,
+          allowDownloadConfirmation: false,
+        );
+      }),
+    );
   }
+
+  // Null keeps the normal download polling policy. Explicit queue owners and
+  // stored history retain their original attribution.
+  String? _playbackOwner(String? owner) =>
+      owner == null ? null : accounts.playbackOwner(owner);
 
   String get libraryIdentity {
     AppLog.instance.trace(
@@ -437,9 +489,7 @@ class PlayerService {
   }
 
   String _identityForTrack(Track? track) {
-    return _playbackOwner(_queueAccountIdentities[track?.id]) ??
-        accounts.activeClient?.identity ??
-        'anonymous';
+    return accounts.playbackOwner(_queueAccountIdentities[track?.id]);
   }
 
   XmlyClient get currentClient {
@@ -451,6 +501,9 @@ class PlayerService {
       return _clientForIdentity(_queueAccountIdentities[current?.id]);
     } on AccountException {
       return anonymous;
+    } on XmlyException catch (error) {
+      if (error.code != 'missing_account') rethrow;
+      return anonymous;
     }
   }
 
@@ -459,9 +512,22 @@ class PlayerService {
       "lib/services/player_service.dart::PlayerService._clientForIdentity",
     );
 
-    final owner = _playbackOwner(identity);
-    if (owner == null) return accounts.activeClient ?? anonymous;
-    return owner == 'anonymous' ? anonymous : accounts.clientFor(owner);
+    final owner = accounts.playbackOwner(identity);
+    // Public catalogue reads allow access to already-downloaded chapters.
+    // Online playback independently checks the saved owner before admission.
+    if (owner == 'anonymous' || accounts.isCredentialMissing(owner)) {
+      return anonymous;
+    }
+    try {
+      return accounts.clientFor(owner);
+    } on AccountException catch (error) {
+      if (error.code != 'missing') rethrow;
+      throw const XmlyException(
+        'missing_account',
+        '请重新登录原账号后播放',
+        definitive: true,
+      );
+    }
   }
 
   String get playbackIdentity {
@@ -607,6 +673,9 @@ class PlayerService {
               'cancelled',
               'download_stopped',
               'client_closed',
+              'missing_account',
+              'credential_missing',
+              'permission_denied',
               'login_required',
               'login_expired',
               'confirmation_required',
@@ -654,6 +723,10 @@ class PlayerService {
           return '请先核对未确认的听时扣除';
         case 'insufficient_quota':
           return '听时不足，请在官方 App 获取听时';
+        case 'login_required':
+        case 'login_expired':
+        case 'missing_account':
+        case 'credential_missing':
         case 'preview_only':
         case 'permission_denied':
         case 'audio_device':
@@ -674,7 +747,11 @@ class PlayerService {
     return '播放操作未完成，请重试';
   }
 
-  int _newRequest({bool keepStartPosition = false}) {
+  int _newRequest({
+    bool keepStartPosition = false,
+    bool keepLoginRetry = false,
+  }) {
+    if (!keepLoginRetry) _loginRetry = null;
     AppLog.instance.trace(
       "lib/services/player_service.dart::PlayerService._newRequest",
     );
@@ -2164,6 +2241,8 @@ class PlayerService {
         ? _startSeekPosition
         : null;
     _loading = true;
+    final trackId = current!.id;
+    final owner = libraryIdentity;
     try {
       await _openCurrentSource(
         request,
@@ -2183,6 +2262,25 @@ class PlayerService {
         _restoredTrackId = null;
         _restoredPosition = null;
       }
+    } on XmlyException catch (failure) {
+      if (request == _request &&
+          current?.id == trackId &&
+          _source == null &&
+          const {
+            'login_expired',
+            'credential_missing',
+            'login_required',
+          }.contains(failure.code)) {
+        _loginRetry = (
+          track: trackId,
+          owner: owner,
+          position: resumePosition ?? selectedStart,
+          history: historyProgress,
+          play: startPlaying,
+        );
+        status = null;
+      }
+      rethrow;
     } finally {
       _loading = false;
       _notify();
@@ -2468,6 +2566,7 @@ class PlayerService {
     final local = await _downloaded(track);
     if (_closed || request != _request) throw const DownloadStopped();
     if (local != null) return _local(local);
+    accounts.checkPlaybackAccount(identity);
     final missingDownload = downloads.tasks.any((task) {
       AppLog.instance.trace(
         "lib/services/player_service.dart::PlayerService._prepare.closure#1",
@@ -3112,6 +3211,7 @@ class PlayerService {
         }
 
         final identity = _identityForTrack(next);
+        accounts.checkPlaybackAccount(identity);
         if (identity == 'anonymous') {
           await resolve(anonymous);
         } else {
@@ -4671,7 +4771,7 @@ class PlayerService {
       _command('quiesce', {'preserveUnknown': preserveUnknown});
     }
     if (_closed) return;
-    _newRequest();
+    _newRequest(keepLoginRetry: preserveUnknown);
     await _enqueueCommand(() async {
       AppLog.instance.trace(
         "lib/services/player_service.dart::PlayerService.quiesce.closure#1",
@@ -4701,6 +4801,7 @@ class PlayerService {
         await _official.close();
         _closed = true;
       },
+      _sessionEvents.cancel,
       _driverEvents.cancel,
       _downloadEvents.cancel,
       _driver.close,

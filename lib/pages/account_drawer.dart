@@ -130,6 +130,7 @@ class _AccountDrawerState extends State<AccountDrawer> {
       final accounts = widget.runtime.accounts;
       final primary = accounts.primaryAccountId;
       final ids = accounts.accountIds;
+      final available = primary != null && accounts.isAvailable(primary);
       final colors = Theme.of(context).colorScheme;
       return XmGlassSurface(
         key: const ValueKey('accountDrawerSurface'),
@@ -157,8 +158,8 @@ class _AccountDrawerState extends State<AccountDrawer> {
                               SizedBox.square(
                                 dimension: 52,
                                 child: AccountAvatar(
-                                  signedIn: primary != null,
-                                  profile: primary == null
+                                  signedIn: available,
+                                  profile: !available
                                       ? null
                                       : widget.profiles[primary],
                                 ),
@@ -183,7 +184,7 @@ class _AccountDrawerState extends State<AccountDrawer> {
                                     ),
                                     if (primary != null)
                                       Text(
-                                        '主账号',
+                                        available ? '主账号' : '登录已失效',
                                         style: Theme.of(context)
                                             .textTheme
                                             .labelSmall
@@ -236,7 +237,7 @@ class _AccountDrawerState extends State<AccountDrawer> {
                               runtime.changed();
                             }
                           }),
-                          if (ids.length > 1) ...[
+                          if (ids.any((id) => id != primary)) ...[
                             _link(
                               Icons.swap_horiz_rounded,
                               '切换主账号',
@@ -260,7 +261,7 @@ class _AccountDrawerState extends State<AccountDrawer> {
                                   leading: SizedBox.square(
                                     dimension: 28,
                                     child: AccountAvatar(
-                                      signedIn: true,
+                                      signedIn: accounts.isAvailable(identity),
                                       profile: widget.profiles[identity],
                                     ),
                                   ),
@@ -269,13 +270,18 @@ class _AccountDrawerState extends State<AccountDrawer> {
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                   ),
-                                  trailing: identity == primary
+                                  trailing: !accounts.isAvailable(identity)
+                                      ? const Text('登录已失效')
+                                      : identity == primary
                                       ? Icon(
                                           Icons.check_rounded,
                                           color: colors.primary,
                                         )
                                       : null,
-                                  onTap: _switching || identity == primary
+                                  onTap:
+                                      _switching ||
+                                          identity == primary ||
+                                          !accounts.isAvailable(identity)
                                       ? null
                                       : () => _switch(identity),
                                 ),
@@ -286,7 +292,7 @@ class _AccountDrawerState extends State<AccountDrawer> {
                             () =>
                                 widget.onSettings(SettingsDestination.account),
                             trailing: Text(
-                              _quota(primary),
+                              available ? _quota(primary) : '请重新登录',
                               style: TextStyle(color: colors.primary),
                             ),
                           ),

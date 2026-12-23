@@ -756,8 +756,21 @@ class _AnchorPageState extends State<AnchorPage>
     } catch (error, stack) {
       _record('Playing anchor track failed', error, stack);
       if (mounted && request == _playRequest) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(const SnackBar(content: Text('暂时无法播放，请重试')));
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              error is XmlyException &&
+                      const {
+                        'login_required',
+                        'login_expired',
+                        'credential_missing',
+                        'permission_denied',
+                      }.contains(error.code)
+                  ? error.message
+                  : '暂时无法播放，请重试',
+            ),
+          ),
+        );
       }
     }
   }

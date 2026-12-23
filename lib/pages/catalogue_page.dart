@@ -2014,7 +2014,7 @@ class _AlbumPageViewState extends State<AlbumPageView> {
           albumId,
           track.id,
           track: track,
-          accountIdentity: client.identity,
+          accountIdentity: widget.accountIdentity ?? client.identity,
           allowOfflineHistory: record != null,
           historyProgress: record == null
               ? null
@@ -3352,7 +3352,7 @@ class _AlbumPageViewState extends State<AlbumPageView> {
         throw const XmlyException('offline_playback', '此声音本地文件不存在，请重新下载后播放');
       await widget.runtime.player.playTrack(
         track,
-        accountIdentity: client.identity,
+        accountIdentity: widget.accountIdentity ?? client.identity,
         historyProgress: historyProgress,
       );
       return;

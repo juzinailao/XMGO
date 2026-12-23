@@ -9,7 +9,15 @@ import 'app_log.dart';
 
 /// Shares optional public profile data between the account page and the shell.
 class AccountProfiles extends ChangeNotifier {
-  AccountProfiles(this.accounts);
+  AccountProfiles(this.accounts) {
+    _sessionEvents = accounts.sessionChanges.listen((_) {
+      if (_disposed) return;
+      refresh();
+      notifyListeners();
+    });
+  }
+
+  late final StreamSubscription<XmlyClient> _sessionEvents;
 
   final AccountService accounts;
   final _profiles = <String, PublicProfile>{};
@@ -74,6 +82,7 @@ class AccountProfiles extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    unawaited(_sessionEvents.cancel());
     _pending.clear();
     super.dispose();
   }

@@ -40,6 +40,7 @@ String _accountError(Object error) {
         : '请求过于频繁，请稍后重试。';
   }
   return switch (code) {
+    'permission_denied' => '本次操作未获授权，请检查账号权限或稍后重试。',
     'invalid_credentials' => '登录信息格式不正确，请检查令牌和原设备 ID。',
     'login_expired' ||
     'login_required' ||
@@ -179,6 +180,7 @@ class _AccountPageState extends State<AccountPage> {
       for (final identity in widget.accounts.accountIds)
         [
           identity,
+          widget.accounts.isAvailable(identity),
           if (records[identity] case final Map record)
             for (final field in ['uid', 'deviceHint', 'quota']) record[field],
           widget.latestQuota?.call(identity)?.toJson(),
@@ -340,7 +342,10 @@ class _AccountPageState extends State<AccountPage> {
           ? hint
           : '****',
       primary: widget.accounts.primaryAccountId == id,
-      active: widget.accounts.activeClient?.identity == id,
+      active:
+          widget.accounts.activeClient?.identity == id &&
+          widget.accounts.isAvailable(id),
+      available: widget.accounts.isAvailable(id),
       missing: widget.accounts.missingCredentialAccountIds.contains(id),
       quota: quota,
     );
@@ -373,7 +378,7 @@ class _AccountPageState extends State<AccountPage> {
     final text = small
         ? (status ?? a.duration)
         : [
-            if (a.missing) '登录失效' else if (a.active) '当前使用',
+            if (!a.available) '登录失效' else if (a.active) '当前使用',
             if (profile?.nickname != null) 'ID ${a.uid}',
           ].join('  ·  ');
     final deleting = _editing && !detail;
@@ -398,7 +403,10 @@ class _AccountPageState extends State<AccountPage> {
               ],
               border: Border.all(color: colors.surfaceBright, width: 2),
             ),
-            child: AccountAvatar(signedIn: true, profile: profile),
+            child: AccountAvatar(
+              signedIn: a.available,
+              profile: a.available ? profile : null,
+            ),
           ),
           const SizedBox(width: 13),
           Expanded(
@@ -447,7 +455,7 @@ class _AccountPageState extends State<AccountPage> {
                   const SizedBox(height: 4),
                   Row(
                     children: [
-                      if (!small && a.active && !a.missing) ...[
+                      if (!small && a.active && a.available) ...[
                         const Icon(
                           Icons.circle,
                           size: 7,
@@ -504,9 +512,9 @@ class _AccountPageState extends State<AccountPage> {
   Widget _balance(_AccountInfo a, {bool compact = false}) {
     final seconds = a.quota?.remainingSeconds;
     final unverified = seconds == null;
-    final status = a.missing ? null : widget.usageStatus?.call(a.id);
+    final status = !a.available ? null : widget.usageStatus?.call(a.id);
     final time = seconds ?? 0;
-    final title = a.missing
+    final title = !a.available
         ? '登录已失效'
         : unverified
         ? '待查询'
@@ -534,7 +542,7 @@ class _AccountPageState extends State<AccountPage> {
                       style: TextStyle(fontWeight: FontWeight.w600),
                     ),
                   ),
-                  if (!a.missing && !unverified)
+                  if (a.available && !unverified)
                     IconButton(
                       tooltip: '刷新听时',
                       iconSize: 18,
@@ -586,20 +594,24 @@ class _AccountPageState extends State<AccountPage> {
                         ),
                 ),
               ),
-              if (a.missing || unverified) ...[
+              if (!a.available || unverified) ...[
                 SizedBox(height: compact ? 6 : 13),
                 _Pill(
-                  a.missing ? '恢复登录' : '查询听时',
+                  a.missing
+                      ? '恢复登录'
+                      : !a.available
+                      ? '重新登录'
+                      : '查询听时',
                   _busy
                       ? null
                       : () {
-                          if (a.missing) {
+                          if (!a.available) {
                             _openLogin(recoveryIdentity: a.id);
                           } else {
                             _quota(a.id);
                           }
                         },
-                  icon: a.missing ? Icons.key_rounded : Icons.refresh,
+                  icon: !a.available ? Icons.key_rounded : Icons.refresh,
                 ),
               ],
             ],
@@ -608,6 +620,8 @@ class _AccountPageState extends State<AccountPage> {
         ),
         if (a.missing)
           const _Note('请用原账号和原设备 ID 恢复登录。已有资料、下载和扣时记录均已保留。')
+        else if (!a.available)
+          const _Note('请重新登录原账号，登录后将恢复播放队列。')
         else ...[
           if (seconds == 0) const _Note('听时已用完，请在官方 App 获取听时。'),
           if (status != null && (compact || status != '无待同步听时')) _Note(status),
@@ -735,7 +749,7 @@ class _AccountPageState extends State<AccountPage> {
                                     : checked.toString().split('.').first,
                               ),
                             info(Icons.phone_iphone_rounded, '登录设备', a.device),
-                            if (!a.missing && s != null)
+                            if (a.available && s != null)
                               info(
                                 Icons.headphones_rounded,
                                 '剩余听时',
@@ -750,7 +764,7 @@ class _AccountPageState extends State<AccountPage> {
                       _Group(
                         Column(
                           children: [
-                            if (!a.missing && (!a.primary || !a.active))
+                            if (a.available && (!a.primary || !a.active))
                               action(
                                 Icons.swap_horiz_rounded,
                                 a.primary ? '切回主账号' : '设为主账号',
@@ -839,7 +853,7 @@ class _AccountPageState extends State<AccountPage> {
         if (_error != null && ModalRoute.isCurrentOf(context) != false)
           _Note(_error!, error: true),
         if (_busy) const LinearProgressIndicator(),
-        if (!main.active && main.primary && !main.missing)
+        if (!main.active && main.primary && main.available)
           TextButton.icon(
             onPressed: _busy ? null : () => _switch(main),
             icon: const Icon(Icons.swap_horiz),
@@ -931,12 +945,13 @@ class _AccountInfo {
     required this.primary,
     required this.active,
     required this.missing,
+    required this.available,
     required this.quota,
   });
   final String id, uid, device;
-  final bool primary, active, missing;
+  final bool primary, active, missing, available;
   final Quota? quota;
-  String? get warning => missing ? '登录失效' : null;
+  String? get warning => available ? null : '登录失效';
   String get duration {
     final s = quota?.remainingSeconds;
     if (s == null) return '听时待查询';

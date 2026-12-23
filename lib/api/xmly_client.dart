@@ -41,6 +41,7 @@ class XmlyClient {
   final Map<String, _CachedAudioUrl> _urls = {};
   int _urlEpoch = 0;
   bool _expired = false, _closed = false;
+  void Function()? onLoginExpired;
   String? _urlCachePath;
   int _urlCacheRevision = 0;
   bool _urlCacheLoaded = false, _discardUrlCacheLoad = false;
@@ -131,7 +132,7 @@ class XmlyClient {
     if (credentials == null)
       throw const XmlyException(
         'login_required',
-        '请先导入极速版登录信息',
+        '请先登录账号后再试',
         definitive: true,
       );
     if (_expired)
@@ -326,8 +327,9 @@ class XmlyClient {
   void _expire() {
     AppLog.instance.trace("lib/api/xmly_client.dart::XmlyClient._expire");
 
-    if (_closed) return;
+    if (_closed || _expired) return;
     _expired = true;
+    onLoginExpired?.call();
     _quota = null;
     unawaited(clearUrlCache());
   }
@@ -784,7 +786,16 @@ class XmlyClient {
             origin,
             _retryAfter(response.headers.value('retry-after')),
           );
-        if (status == 401 || (status == 403 && authenticated)) {
+        // A resource can be forbidden even when the account is still valid.
+        // Refuse the operation without revoking the session or retrying it.
+        if (status == 403 && authenticated) {
+          throw const XmlyException(
+            'permission_denied',
+            '当前请求未获授权，请检查账号权限或稍后重试',
+            definitive: true,
+          );
+        }
+        if (status == 401) {
           if (authenticated) _expire();
           throw const XmlyException(
             'login_expired',
@@ -2902,6 +2913,7 @@ class XmlyClient {
 
     if (_closed) return;
     _closed = true;
+    onLoginExpired = null;
     if (!_closeSignal.isCompleted) _closeSignal.complete();
     _urlEpoch++;
     _dio.close(force: true);

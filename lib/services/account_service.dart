@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -69,6 +70,50 @@ class AccountService {
   final Map<String, XmlyClient> _clients = {};
   final Map<String, XmlyClient> _settlementClients = {};
   final Set<String> _missingCredentials = {};
+  final _sessions = StreamController<XmlyClient>.broadcast();
+
+  // Only committed clients can emit state changes. Failed sign-in attempts and
+  // responses from a replaced client cannot revive playback.
+  Stream<XmlyClient> get sessionChanges => _sessions.stream;
+
+  void _observe(XmlyClient client) {
+    client.onLoginExpired = () {
+      if (!_closed && identical(_clients[client.identity], client)) {
+        _sessions.add(client);
+      }
+    };
+  }
+
+  bool isCredentialMissing(String identity) =>
+      _missingCredentials.contains(identity);
+
+  bool isAvailable(String identity) =>
+      _clients[identity]?.accountAvailable == true;
+
+  // An unavailable saved account is distinct from an intentionally signed-out
+  // listener. Never pick a different saved account to play a restricted track.
+  String playbackOwner(String? owner) {
+    if (owner != null && owner != 'anonymous') return owner;
+    return activeClient?.identity ?? primaryAccountId ?? 'anonymous';
+  }
+
+  void checkPlaybackAccount(String identity) {
+    if (_missingCredentials.contains(identity)) {
+      throw const XmlyException(
+        'credential_missing',
+        '未找到原账号的登录信息，请在账号页恢复登录',
+        definitive: true,
+      );
+    }
+    if (_clients[identity]?.accountAvailable == false) {
+      throw const XmlyException(
+        'login_expired',
+        '登录已失效，请在账号页重新登录',
+        definitive: true,
+      );
+    }
+  }
+
   bool _loaded = false;
   bool _closed = false;
   bool _admissionPaused = false;
@@ -288,6 +333,7 @@ class AccountService {
             });
           }
           _clients.addAll(restored);
+          restored.values.forEach(_observe);
           _missingCredentials.addAll(missing);
           _loaded = true;
           await _cleanupSecrets();
@@ -511,6 +557,9 @@ class AccountService {
           // No old key is ever deleted before a successful reference commit.
           if (newRef != null) await _cleanupSecrets();
           _admissionPaused = false;
+          if (committed && identical(_clients[identity], candidate)) {
+            _sessions.add(candidate);
+          }
         }
       });
     });
@@ -1160,6 +1209,7 @@ class AccountService {
     }
     candidate.attachUrlCache(_urlCacheDirectory);
     _clients[candidate.identity] = candidate;
+    _observe(candidate);
     _missingCredentials.remove(candidate.identity);
   }
 
@@ -1466,6 +1516,7 @@ class AccountService {
           }
           _clients.clear();
           _closed = true;
+          await _sessions.close();
           _admissionPaused = true;
         } catch (error, stack) {
           _recordFailure('Closing accounts failed', error, stack);
