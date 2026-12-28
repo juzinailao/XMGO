@@ -131,6 +131,259 @@ void main() {
     await storage.close();
     await dir.delete(recursive: true);
   });
+  for (final limit in [3, 9, '3']) {
+    test(
+      'download preference preflight $limit / ${limit.runtimeType}',
+      () async {
+        final accounts = AccountService(
+          storage: storage,
+          secrets: _Empty(),
+          quiesceForRestore: () async {},
+        );
+        await accounts.load();
+        addTearDown(accounts.close);
+        final backup = ConfigArchive(storage: storage, accounts: accounts);
+        await storage.transaction(
+          (state) => state['settings'] = {
+            'download': {'parallelism': limit},
+          },
+        );
+        final bytes = await backup.export();
+        await storage.transaction(
+          (state) => state['settings'] = {
+            'download': {'parallelism': 2},
+          },
+        );
+        if (limit == 3) {
+          await backup.restore(await backup.inspect(bytes));
+          expect(storage.state['settings']['download']['parallelism'], 3);
+        } else {
+          await expectLater(
+            backup.inspect(bytes),
+            throwsA(isA<ConfigArchiveException>()),
+          );
+          await expectLater(
+            accounts.restoreArchive(
+              settings: {
+                'download': {'parallelism': limit},
+              },
+              sameOrigin: true,
+            ),
+            throwsA(isA<AccountException>()),
+          );
+          expect(storage.state['settings']['download']['parallelism'], 2);
+        }
+      },
+    );
+  }
+
+  test('startup repairs only invalid download options', () async {
+    await storage.transaction((state) {
+      state['settings'] = {
+        'download': {
+          'parallelism': '3',
+          'quality': 'unknown',
+          'albumFolders': false,
+          'retryLimit': 7,
+          'custom': 17,
+        },
+      };
+      state['queue'] = {'index': 2};
+    });
+    await storage.close();
+    storage = await AppStorage.open(dir.path);
+    expect(storage.state['settings']['download'], {
+      'albumFolders': false,
+      'retryLimit': 7,
+      'custom': 17,
+    });
+    expect(storage.state['queue']['index'], 2);
+  });
+
+  test(
+    'large progress snapshots stay atomic, frozen and serial with other writes',
+    () async {
+      await storage.transaction((state) {
+        state['library'] = {
+          'anonymous': {
+            'listeningHistory': {
+              for (var i = 0; i < 750; i++) '$i': {'position': i},
+            },
+          },
+          'other': {
+            'bookmarks': [1],
+          },
+        };
+      });
+      final before = storage.state;
+      await Future.wait([
+        storage.updateProgress(
+          'anonymous',
+          (library) => ListeningHistory.save(
+            library,
+            Track(id: '5', albumId: '13'),
+            12.0,
+            3000,
+            420.0,
+          ),
+        ),
+        storage.transaction(
+          (state) => state['settings']['showHotWords'] = false,
+        ),
+      ]);
+      expect(before['library']['anonymous']['playbackProgress'], isNull);
+      expect(
+        () => storage.state['library']['other']['bookmarks'].add(2),
+        throwsUnsupportedError,
+      );
+      await expectLater(
+        storage.updateProgress(
+          'anonymous',
+          (library) => library['cookie'] = 'blocked',
+        ),
+        throwsA(isA<StorageException>()),
+      );
+      await storage.close();
+      storage = await AppStorage.open(dir.path);
+      expect(
+        storage
+            .state['library']['anonymous']['playbackProgress']
+            .values
+            .single['position'],
+        12.0,
+      );
+      expect(storage.state['library']['anonymous']['cookie'], isNull);
+      expect(storage.state['settings']['showHotWords'], false);
+      expect(storage.state['library']['other']['bookmarks'], [1]);
+    },
+  );
+
+  test('temporarily missing iOS location defers the check and preserves the record', () async {
+    final accounts = AccountService(storage: storage, secrets: _Empty());
+    await accounts.load();
+    addTearDown(accounts.close);
+    final client = XmlyClient();
+    addTearDown(client.close);
+    final task = DownloadTask(
+      id: 'local',
+      accountIdentity: 'anonymous',
+      track: Track(id: '15', albumId: '7'),
+      rootDirectory: dir.path,
+      settings: {},
+      createdAt: DateTime.utc(2026),
+      state: DownloadState.completed,
+      finalPath: '${dir.path}/unavailable.m4a',
+    );
+    await storage.transaction(
+      (s) => s['downloads'] = [
+        {...task.toJson(), 'appRelativePath': 'unavailable.m4a'},
+      ],
+    );
+    var available = false;
+    final service = DownloadService(
+      storage: storage,
+      accounts: accounts,
+      anonymous: client,
+      currentDownloadRoot: () async => available
+          ? dir.path
+          : throw const FileSystemException('temporarily unavailable'),
+      ledger: UsageLedger(storage: storage, clientFor: accounts.clientFor),
+      transfer: (_, _, _) => throw StateError('unexpected transfer'),
+    );
+    await service.load();
+    addTearDown(service.close);
+    expect(service.tasks.single.state, DownloadState.completed);
+    expect(
+      storage.state['downloads'].single['appRelativePath'],
+      'unavailable.m4a',
+    );
+    available = true;
+    await service.reload();
+    expect(service.tasks.single.outputMissing, isTrue);
+  });
+
+  test('container move repairs only uniquely matched app audio without transfers', () async {
+    const old =
+        '/private/var/mobile/Containers/Data/Application/12345678-1234-1234-1234-123456789abc/Documents/XMGO';
+    final root = await Directory('${dir.path}/Documents/XMGO')
+        .create(recursive: true);
+    final album = await Directory('${root.path}/books').create();
+    for (final name in [
+      'ok',
+      'seen',
+      'external',
+      'duplicate',
+      'deleted',
+      'wrong',
+    ]) {
+      await File('${album.path}/$name.m4a').writeAsBytes([1, 2, 3]);
+    }
+    await File('${album.path}/empty.m4a').create();
+    await Link('${album.path}/alias.m4a').create('${album.path}/ok.m4a');
+    await Link('${root.path}/linked').create(album.path);
+    Map task(
+      String id, {
+      String? path,
+      String source = old,
+      bool missing = false,
+      bool deleted = false,
+    }) => DownloadTask(
+      id: id,
+      accountIdentity: 'anonymous',
+      track: Track(id: '1', albumId: '7'),
+      rootDirectory: source,
+      settings: {},
+      createdAt: DateTime.utc(2026),
+      outputMissing: missing,
+      outputDeleted: deleted,
+      state: missing || deleted
+          ? DownloadState.failed
+          : DownloadState.completed,
+      finalPath: '$source/${path ?? 'books/$id.m4a'}',
+    ).toJson();
+    await storage.transaction((s) {
+      s['downloads'] = [
+        task('ok'),
+        task('seen', missing: true),
+        task('empty'),
+        task('gone'),
+        task('external', source: '/external/Documents/XMGO'),
+        task('duplicate'),
+        task('second', path: 'books/duplicate.m4a'),
+        task('deleted', deleted: true),
+        task('alias'),
+        task('parent', path: 'linked/ok.m4a'),
+        task('other', path: 'elsewhere/ok.m4a'),
+        task('escape', path: 'books/../books/ok.m4a'),
+        {...task('wrong'), 'appRelativePath': 'books/other.m4a'},
+      ];
+    });
+    final accounts = AccountService(storage: storage, secrets: _Empty());
+    await accounts.load();
+    addTearDown(accounts.close);
+    final client = XmlyClient();
+    addTearDown(client.close);
+    final ds = DownloadService(
+      storage: storage,
+      accounts: accounts,
+      anonymous: client,
+      currentDownloadRoot: () async => root.path,
+      ledger: UsageLedger(storage: storage, clientFor: accounts.clientFor),
+      transfer: (_, _, _) => throw StateError('unexpected transfer'),
+    );
+    await ds.load();
+    addTearDown(ds.close);
+    for (final task in ds.tasks) {
+      if (['seen', 'ok'].contains(task.id)) {
+        expect(task.state, DownloadState.completed);
+        expect(task.outputMissing, isFalse);
+        expect(task.finalPath, '${album.path}/${task.id}.m4a');
+      } else {
+        expect(task.state, isNot(DownloadState.completed), reason: task.id);
+      }
+    }
+    expect(storage.state['downloads'].first['appRelativePath'], 'books/ok.m4a');
+  });
   for (final scenario in [
     'lost',
     'kept',

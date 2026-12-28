@@ -24,6 +24,26 @@ import 'package:xmgo/storage/app_storage.dart';
 import 'package:xmgo/storage/credential_store.dart';
 
 void main() {
+  testWidgets('landscape keeps query and category accessible above keyboard', (
+    tester,
+  ) async {
+    await _mountAdaptiveShell(tester, const Size(667, 375), scale: 1.5);
+    await tester.tap(find.byKey(const ValueKey('shellTab1')));
+    await tester.pumpAndSettle();
+    final search = find.byKey(const ValueKey('catalogueSearchField'));
+    await tester.enterText(search, '测试');
+    tester.view.viewInsets = const FakeViewPadding(bottom: 200);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(tester.widget<TextField>(search).focusNode!.hasFocus, isTrue);
+    expect(
+      find.byKey(const ValueKey('searchTab-album')).hitTestable(),
+      findsOneWidget,
+    );
+    tester.view.viewInsets = FakeViewPadding.zero;
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(search).controller!.text, '测试');
+  });
   for (final surface in ['home', 'player', 'queue', 'older']) {
     testWidgets(
       'restored VIP album on $surface keeps the 200-track queue and progress',

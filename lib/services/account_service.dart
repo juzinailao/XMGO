@@ -9,6 +9,7 @@ import 'package:uuid/uuid.dart';
 
 import '../api/xmly_client.dart';
 import '../api/xmly_login.dart';
+import '../models/download_preferences.dart';
 import '../models/download_task.dart';
 import '../models/xmly_models.dart';
 import '../storage/app_storage.dart';
@@ -34,11 +35,14 @@ class AccountService {
   AccountService({
     required this.storage,
     required this.secrets,
+    this.deviceStore,
+    bool? mobileContainer,
     this.quiesce,
     this.quiesceForRestore,
     this.settle,
     XmlyClient Function(Credentials credentials)? clientFactory,
-  }) : _clientFactory = clientFactory ?? _defaultClient {
+  }) : _mobileContainer = mobileContainer ?? Platform.isIOS,
+       _clientFactory = clientFactory ?? _defaultClient {
     AppLog.instance.trace(
       "lib/services/account_service.dart::AccountService.new",
     );
@@ -46,6 +50,62 @@ class AccountService {
 
   final AppStorage storage;
   final CredentialStore secrets;
+  // Device-only, local Keychain binding. Never copied to state or backups.
+  final CredentialStore? deviceStore;
+  final _verifiedDevices = <String, String>{};
+  final _quarantined = <String>{};
+
+  String _binding(String identity) => 'xmgo.device.$_namespace.$identity';
+
+  bool matchesOriginalDevice(String identity, String device) {
+    final uid = (storage.state['accounts'] as Map)[identity]?['uid'];
+    return uid is String &&
+        RegExp(r'^[A-Za-z0-9_.:\-]{1,128}$').hasMatch(device) &&
+        sha256.convert(utf8.encode('$uid|$device')).toString() == identity;
+  }
+
+  String? recoveryDevice(String identity) {
+    final id =
+        _clients[identity]?.credentials?.deviceId ?? _verifiedDevices[identity];
+    return id != null && matchesOriginalDevice(identity, id) ? id : null;
+  }
+
+  Future<void> _deviceBinding(
+    String identity, {
+    String? device,
+    bool remove = false,
+  }) async {
+    final store = deviceStore;
+    if (store == null) return;
+    final key = _binding(identity);
+    try {
+      final saved = await store.read(key);
+      if (remove) {
+        if (saved != null && matchesOriginalDevice(identity, saved))
+          await store.delete(key);
+      } else if (device != null && matchesOriginalDevice(identity, device)) {
+        if (saved != device) await store.write(key, device);
+      } else if (saved != null && matchesOriginalDevice(identity, saved)) {
+        _verifiedDevices[identity] = saved;
+      }
+    } catch (_) {
+      // An optional recovery hint never authorizes a session or blocks startup.
+      AppLog.instance.write(
+        AppLogLevel.warning,
+        'account',
+        'Device recovery binding unavailable',
+      );
+    }
+  }
+
+  bool needsSeparateLogin(Credentials candidate) =>
+      !_clients.containsKey(candidate.identity) &&
+      !_missingCredentials.contains(candidate.identity) &&
+      _missingCredentials.any(
+        (id) => (storage.state['accounts'] as Map)[id]['uid'] == candidate.uid,
+      );
+
+  final bool _mobileContainer;
   final XmlyClient Function(Credentials credentials) _clientFactory;
   static XmlyClient _defaultClient(Credentials credentials) {
     AppLog.instance.trace(
@@ -118,11 +178,22 @@ class AccountService {
   bool _closed = false;
   bool _admissionPaused = false;
 
-  String get _prefix {
-    AppLog.instance.trace(
-      "lib/services/account_service.dart::AccountService._prefix.get",
-    );
-    return 'xmly.${sha256.convert(utf8.encode(storage.directory))}.';
+  // iOS can relocate Application Support. Pin the original namespace in
+  // local state only after a verified read or when journalling a new key.
+  // Never infer ownership from an untrusted or relocated legacy reference.
+  static final _digest = RegExp(r'^[0-9a-f]{64}$');
+  String get _namespace {
+    final saved = storage.state['credentialNamespace'];
+    if (_mobileContainer && saved is String && _digest.hasMatch(saved)) {
+      return saved;
+    }
+    return sha256.convert(utf8.encode(storage.directory)).toString();
+  }
+
+  String get _prefix => 'xmly.$_namespace.';
+
+  void _rememberNamespace(Map<String, dynamic> state) {
+    if (_mobileContainer) state['credentialNamespace'] = _namespace;
   }
 
   String get _urlCacheDirectory {
@@ -249,12 +320,22 @@ class AccountService {
               throw const AccountException('corrupt', '账号资料损坏，请恢复备份');
             }
             final account = entry.value as Map;
-            final ref = account['credentialRef'];
-            if (ref == null) continue; // Retained nonsecret billing history.
-            if (ref is! String || !_validRef(ref, entry.key as String)) {
-              throw const AccountException('corrupt', '账号凭据引用无效，请恢复备份');
+            final identity = entry.key as String;
+            final raw = account['credentialRef'];
+            if (raw == null && account['archived'] != false) {
+              continue; // Retained nonsecret billing history.
             }
-            referenced.add(entry.key as String);
+            if (!_digest.hasMatch(identity) || account['uid'] is! String) {
+              throw const AccountException('corrupt', '账号资料损坏，请恢复备份');
+            }
+            // Keep the original owner selected. A bad reference must neither
+            // block the whole profile nor select another listener for playback.
+            referenced.add(identity);
+            final ref = _ownedRef(raw, identity);
+            if (ref == null) {
+              missing.add(identity);
+              continue;
+            }
             final String? secret;
             try {
               secret = await secrets.read(ref);
@@ -278,39 +359,24 @@ class AccountService {
               throw replacement;
             }
             if (secret == null) {
-              missing.add(entry.key as String);
+              missing.add(identity);
               continue;
             }
             final Credentials credentials;
             try {
               credentials = Credentials.parse(secret);
-            } catch (error, stack) {
-              if (!AppLog.instance.errorWasRecorded(error)) {
-                AppLog.instance.write(
-                  AppLogLevel.error,
-                  'account',
-                  'Parsing saved credentials failed',
-                  error: error,
-                  stackTrace: stack,
-                  promptUser: true,
-                );
-              }
-              AppLog.instance.requestUploadPrompt();
-              const replacement = AccountException(
-                'credential_invalid',
-                '安全凭据无效，请重新导入原账号',
-              );
-              AppLog.instance.linkError(replacement, error);
-              throw replacement;
+            } on Exception {
+              _quarantined.add(ref);
+              missing.add(identity);
+              continue;
             }
             if (credentials.identity != entry.key ||
                 credentials.uid != account['uid']) {
-              throw const AccountException(
-                'credential_invalid',
-                '安全凭据与账号资料不一致',
-              );
+              _quarantined.add(ref);
+              missing.add(identity);
+              continue;
             }
-            restored[entry.key as String] = _clientFactory(credentials)
+            restored[identity] = _clientFactory(credentials)
               ..attachUrlCache(_urlCacheDirectory);
           }
           if ((referenced.isNotEmpty &&
@@ -323,14 +389,33 @@ class AccountService {
                       storage.state['activeAccountId'] != null))) {
             throw const AccountException('corrupt', '主账号资料无效，请恢复备份');
           }
+          final remember =
+              _mobileContainer &&
+              restored.isNotEmpty &&
+              storage.state['credentialNamespace'] != _namespace;
           // A process cannot prove a POST completed across a crash.
-          if (_containsSubmitting(accounts)) {
+          final submitting = _containsSubmitting(accounts);
+          final pending =
+              storage.state['credentialCleanup'] as List? ?? const [];
+          final unsafeCleanup = pending.any(_quarantined.contains);
+          if (submitting || remember || unsafeCleanup) {
             await storage.transaction((state) {
               AppLog.instance.trace(
                 "lib/services/account_service.dart::AccountService.load.closure#1.closure#1.closure#1",
               );
-              _recoverSubmitting(state['accounts']);
+              if (unsafeCleanup)
+                (state['credentialCleanup'] as List).removeWhere(
+                  _quarantined.contains,
+                );
+              if (remember) _rememberNamespace(state);
+              if (submitting) _recoverSubmitting(state['accounts']);
             });
+          }
+          for (final identity in referenced) {
+            await _deviceBinding(
+              identity,
+              device: restored[identity]?.credentials?.deviceId,
+            );
           }
           _clients.addAll(restored);
           restored.values.forEach(_observe);
@@ -375,6 +460,7 @@ class AccountService {
           }
           _clients.clear();
           _missingCredentials.clear();
+          _verifiedDevices.clear();
           _loaded = false;
           rethrow;
         }
@@ -385,6 +471,7 @@ class AccountService {
   Future<void> commit(
     Credentials credentials, {
     bool makePrimary = true,
+    bool separateLoginConfirmed = false,
     String? recoveryIdentity,
   }) {
     AppLog.instance.trace(
@@ -415,6 +502,19 @@ class AccountService {
         }
         _ensureLoaded();
         final identity = credentials.identity;
+        if (recoveryIdentity == null &&
+            !separateLoginConfirmed &&
+            needsSeparateLogin(credentials)) {
+          throw const AccountException(
+            'recovery_required',
+            '同一账号有待恢复记录，请确认是否单独添加',
+          );
+        }
+        if (_missingCredentials.contains(identity) &&
+            (storage.state['accounts'] as Map)[identity]['uid'] !=
+                credentials.uid) {
+          throw const AccountException('credential_mismatch', '原账号身份不匹配');
+        }
         if (recoveryIdentity != null &&
             (identity != recoveryIdentity ||
                 (!_missingCredentials.contains(recoveryIdentity) &&
@@ -428,6 +528,7 @@ class AccountService {
         // switch. Explicit recovery also permits renewing a backup account.
         final recovering =
             recoveryIdentity != null ||
+            _missingCredentials.contains(identity) ||
             (_clients.containsKey(identity) &&
                 storage.state['activeAccountId'] == identity &&
                 (!makePrimary || primaryAccountId == identity));
@@ -452,7 +553,7 @@ class AccountService {
             await _prepareChange(preserveUsage: true);
           }
           final previous = (storage.state['accounts'] as Map)[identity] as Map?;
-          final oldRef = previous?['credentialRef'] as String?;
+          final oldRef = _ownedRef(previous?['credentialRef'], identity);
           newRef = '$_prefix$identity.${const Uuid().v4()}';
           // Journal the key before writing the secret, so crashes/partial writes
           // leave a reachable cleanup entry rather than an orphaned credential.
@@ -460,6 +561,7 @@ class AccountService {
             AppLog.instance.trace(
               "lib/services/account_service.dart::AccountService.commit.closure#1.closure#1.closure#1",
             );
+            _rememberNamespace(state);
             _scheduleCleanup(state, newRef!);
           });
           try {
@@ -589,6 +691,13 @@ class AccountService {
         AppLog.instance.trace(
           "lib/services/account_service.dart::AccountService.restoreArchive.closure#1.closure#1",
         );
+        if (settings != null && settings.containsKey('download')) {
+          final options = settings['download'];
+          if (options is! Map ||
+              DownloadPreferences.invalidKeys(options).isNotEmpty) {
+            throw const AccountException('archive_invalid', '备份中的下载设置无效');
+          }
+        }
 
         if (AppLog.instance.level == AppLogLevel.debug) {
           AppLog.instance.write(
@@ -670,6 +779,7 @@ class AccountService {
                 "lib/services/account_service.dart::AccountService.restoreArchive.closure#1.closure#1.closure#2",
               );
 
+              _rememberNamespace(state);
               for (final ref in refs.values) {
                 _scheduleCleanup(state, ref);
               }
@@ -775,7 +885,7 @@ class AccountService {
               final ref = refs[identity];
               if (ref != null) {
                 final credentials = candidates[identity]!.credentials!;
-                final oldRef = existing['credentialRef'] as String?;
+                final oldRef = _ownedRef(existing['credentialRef'], identity);
                 merged.addAll({
                   'credentialRef': ref,
                   'uid': credentials.uid,
@@ -1144,15 +1254,16 @@ class AccountService {
             final accounts = state['accounts'] as Map;
             _assertSettled(accounts);
             final account = accounts[identity] as Map;
-            final oldRef = account.remove('credentialRef') as String;
+            final oldRef = _ownedRef(account.remove('credentialRef'), identity);
             account['archived'] = true;
-            _scheduleCleanup(state, oldRef);
+            if (oldRef != null) _scheduleCleanup(state, oldRef);
             final remaining = accounts.keys.where((id) {
               AppLog.instance.trace(
                 "lib/services/account_service.dart::AccountService.remove.closure#1.closure#1.closure#1.closure#1",
               );
               return id != identity &&
-                  (accounts[id] as Map)['credentialRef'] is String;
+                  (_clients.containsKey(id) ||
+                      _missingCredentials.contains(id));
             }).toList();
             if (state['primaryAccountId'] == identity) {
               state['primaryAccountId'] =
@@ -1174,6 +1285,8 @@ class AccountService {
             'Account logged out',
             data: {'identity': identity, 'primaryIdentity': primaryAccountId},
           );
+          _verifiedDevices.remove(identity);
+          await _deviceBinding(identity, remove: true);
           final removed = _clients.remove(identity);
           _missingCredentials.remove(identity);
           if (removed != null) {
@@ -1211,6 +1324,11 @@ class AccountService {
     _clients[candidate.identity] = candidate;
     _observe(candidate);
     _missingCredentials.remove(candidate.identity);
+    _verifiedDevices.remove(candidate.identity);
+    await _deviceBinding(
+      candidate.identity,
+      device: candidate.credentials?.deviceId,
+    );
   }
 
   Future<void> _prepareChange({bool preserveUsage = false}) async {
@@ -1358,13 +1476,19 @@ class AccountService {
     if (!pending.contains(key)) pending.add(key);
   }
 
-  bool _validRef(String ref, String identity) {
-    AppLog.instance.trace(
-      "lib/services/account_service.dart::AccountService._validRef",
-    );
-    return RegExp(
-      '^${RegExp.escape('$_prefix$identity.')}[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\$',
-    ).hasMatch(ref);
+  static final _reference = RegExp(
+    r'^xmly\.([0-9a-f]{64})\.([0-9a-f]{64})\.[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$',
+  );
+
+  String? _ownedRef(Object? value, [String? identity]) {
+    if (value is! String || _quarantined.contains(value)) return null;
+    final match = _reference.firstMatch(value);
+    if (match == null ||
+        match.group(1) != _namespace ||
+        (identity != null && match.group(2) != identity)) {
+      return null;
+    }
+    return value;
   }
 
   /// Failed deletion remains journalled for the next load/commit. It does not
@@ -1387,9 +1511,7 @@ class AccountService {
         })
         .toSet();
     for (final ref in pending) {
-      if (ref is! String ||
-          !ref.startsWith(_prefix) ||
-          referenced.contains(ref))
+      if (ref is! String || _ownedRef(ref) == null || referenced.contains(ref))
         continue;
       try {
         await secrets.delete(ref);

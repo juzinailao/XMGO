@@ -3950,17 +3950,7 @@ class PlayerService {
             previous?.updatedAt != observedAt ||
             previous?.cloudBaseMs != _cloudBaseMs ||
             previous?.completed != completed)) {
-      await storage.transaction((state) {
-        AppLog.instance.trace(
-          "lib/services/player_service.dart::PlayerService._saveProgress.closure#1",
-        );
-
-        final library = (state['library'] as Map).putIfAbsent(identity, () {
-          AppLog.instance.trace(
-            "lib/services/player_service.dart::PlayerService._saveProgress.closure#1.closure#1",
-          );
-          return <String, dynamic>{};
-        }) as Map;
+      await storage.updateProgress(identity, (library) {
         ListeningHistory.save(
           library,
           track,

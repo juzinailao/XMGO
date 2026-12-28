@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:dio/dio.dart';
@@ -83,7 +82,7 @@ class HttpLogAttempt {
       'network',
       'HTTP response',
       requestId: requestId,
-      data: _responseData(captureBinary: false),
+      data: _responseData(),
       localOnly: !reportFailure || _operation != null,
     );
   }
@@ -114,7 +113,7 @@ class HttpLogAttempt {
       'network',
       'HTTP request failed',
       requestId: requestId,
-      data: _responseData(captureBinary: true),
+      data: _responseData(),
       error: error,
       stackTrace: stackTrace,
       networkError: true,
@@ -163,67 +162,19 @@ class HttpLogAttempt {
       data: {
         ..._requestData(),
         'elapsedMs': _elapsed.elapsedMilliseconds,
-        if (reason != null) 'reason': '$reason',
+        if (reason != null) 'reason': reason.runtimeType.toString(),
       },
       localOnly: !reportFailure || _operation != null,
     );
   }
 
-  Map<String, Object?> _requestData() {
-    AppLog.instance.trace(
-      "lib/services/http_log_attempt.dart::HttpLogAttempt._requestData",
-    );
+  // Never execute body captures for diagnostics, including failed logins.
+  Map<String, Object?> _requestData() => {'method': method};
 
-    var body = requestBody;
-    Object? captureError;
-    try {
-      body = requestBodyCapture?.call() ?? body;
-    } catch (error) {
-      captureError = '$error';
-    }
-    return {
-      'timestamp': timestamp.toIso8601String(),
-      'account': account,
-      'method': method,
-      'url': url,
-      'requestHeaderAvailability': requestHeaderAvailability,
-      'requestHeaders': requestHeaders,
-      'requestBody': body,
-      if (captureError != null) 'requestBodyCaptureError': captureError,
-    };
-  }
-
-  Map<String, Object?> _responseData({required bool captureBinary}) {
-    AppLog.instance.trace(
-      "lib/services/http_log_attempt.dart::HttpLogAttempt._responseData",
-    );
-
-    final data = <String, Object?>{
-      ..._requestData(),
-      'status': status,
-      if (apiCode != null) 'apiCode': apiCode,
-      'responseHeaders': responseHeaders,
-      'elapsedMs': _elapsed.elapsedMilliseconds,
-      'completeness': completeness,
-      'responseIsBinary': responseIsBinary,
-      if (transportError != null) 'transportError': transportError,
-    };
-    if (responseIsBinary) {
-      data['responseByteCount'] = responseByteCount;
-      // Media success must not materialize the captured failure fragment.
-      if (!captureBinary) return data;
-    }
-    try {
-      final bytes = responseBytes?.call() ?? const <int>[];
-      data['capturedResponseBytes'] = bytes.length;
-      try {
-        data['responseBody'] = utf8.decode(bytes, allowMalformed: false);
-      } on FormatException {
-        data['responseBodyBase64'] = base64Encode(bytes);
-      }
-    } catch (error) {
-      data['captureError'] = '$error';
-    }
-    return data;
-  }
+  Map<String, Object?> _responseData() => {
+    ..._requestData(),
+    if (status != null) 'status': status,
+    if (apiCode != null) 'apiCode': apiCode,
+    'elapsedMs': _elapsed.elapsedMilliseconds,
+  };
 }

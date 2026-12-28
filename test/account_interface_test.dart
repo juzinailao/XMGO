@@ -406,6 +406,25 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('账号详情'), findsNothing);
   });
+  testWidgets('SMS recovery requires an exact device match', (tester) async {
+    final f = _Fixture();
+    await f.start(count: 1);
+    await f.accounts.close(preserveState: true);
+    final recovered = _Fixture(sms: true);
+    recovered.storage.state.addAll(f.storage.state);
+    await recovered.start(count: 0);
+    await recovered.show(tester);
+    await _tap(tester, '恢复登录');
+    await _tap(tester, '用原设备 ID 恢复短信登录');
+    final field = find.byKey(const ValueKey('recoveryDevice'));
+    for (final id in ['wrong', 'fixture82CF']) {
+      await tester.enterText(field, id);
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await tester.pumpAndSettle();
+      expect(find.text('短信登录'), id == 'wrong' ? findsNothing : findsOneWidget);
+    }
+    expect(recovered.accounts.accountIds, isEmpty);
+  });
   testWidgets('missing login only allows recovering the same identity', (
     tester,
   ) async {

@@ -214,7 +214,7 @@ class _BackupPageState extends State<BackupPage> {
       );
 
       final file = await FilePicker.pickFile(
-        dialogTitle: '选择 XMPlus 备份',
+        dialogTitle: '选择 XMGO / XMPlus 备份',
         type: FileType.custom,
         allowedExtensions: ['zip'],
       );
@@ -364,19 +364,39 @@ class _BackupPageState extends State<BackupPage> {
                   ListTile(
                     leading: const Icon(Icons.save_alt),
                     title: const AdaptiveText('导出备份'),
-                    enabled: !_busy,
-                    onTap: _busy ? null : _export,
+                    subtitle: const Text('包含设置、书签、收听历史、播放队列和下载记录，不含登录凭据和音频文件。'),
+                    enabled: !_busy && !widget.runtime.restoreNeedsReload,
+                    onTap: _busy || widget.runtime.restoreNeedsReload
+                        ? null
+                        : _export,
                   ),
                   ListTile(
                     leading: const Icon(Icons.settings_backup_restore),
                     title: const AdaptiveText('恢复备份'),
                     subtitle: const Text('先查看恢复内容，再确认'),
-                    enabled: !_busy,
-                    onTap: _busy ? null : _import,
+                    enabled: !_busy && !widget.runtime.restoreNeedsReload,
+                    onTap: _busy || widget.runtime.restoreNeedsReload
+                        ? null
+                        : _import,
                   ),
                 ],
               ),
             ),
+            if (widget.runtime.restoreNeedsReload)
+              FilledButton.icon(
+                icon: const Icon(Icons.refresh),
+                label: const Text('重试加载'),
+                onPressed: _busy
+                    ? null
+                    : () => _run(() async {
+                        try {
+                          await widget.runtime.reloadAfterRestore();
+                          if (mounted) _message = '备份已恢复，未完成任务保持暂停';
+                        } finally {
+                          widget.onChanged?.call();
+                        }
+                      }),
+              ),
             if (_busy)
               const Padding(
                 padding: EdgeInsets.symmetric(vertical: 16),

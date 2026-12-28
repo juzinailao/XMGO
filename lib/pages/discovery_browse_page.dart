@@ -702,6 +702,18 @@ class _CategoryAlbumsPageState extends State<CategoryAlbumsPage> {
                             ChoiceChip(
                               label: const Text('全部'),
                               selected: !draft.containsKey(dimension.id),
+                              showCheckmark: false,
+                              color: const WidgetStatePropertyAll(
+                                Colors.transparent,
+                              ),
+                              side: BorderSide.none,
+                              labelStyle: TextStyle(
+                                color: !draft.containsKey(dimension.id)
+                                    ? Theme.of(context).colorScheme.primary
+                                    : Theme.of(context)
+                                          .colorScheme
+                                          .onSurfaceVariant,
+                              ),
                               onSelected: (_) {
                                 AppLog.instance.trace(
                                   'lib/pages/discovery_browse_page.dart::_CategoryAlbumsPageState._filters.closure#1.closure#1.closure#1',
@@ -724,6 +736,18 @@ class _CategoryAlbumsPageState extends State<CategoryAlbumsPage> {
                               ChoiceChip(
                                 label: Text(value.title),
                                 selected: draft[dimension.id] == value.id,
+                                showCheckmark: false,
+                                color: const WidgetStatePropertyAll(
+                                  Colors.transparent,
+                                ),
+                                side: BorderSide.none,
+                                labelStyle: TextStyle(
+                                  color: draft[dimension.id] == value.id
+                                      ? Theme.of(context).colorScheme.primary
+                                      : Theme.of(context)
+                                            .colorScheme
+                                            .onSurfaceVariant,
+                                ),
                                 onSelected: (_) {
                                   AppLog.instance.trace(
                                     'lib/pages/discovery_browse_page.dart::_CategoryAlbumsPageState._filters.closure#1.closure#1.closure#2',
@@ -870,6 +894,14 @@ class _CategoryAlbumsPageState extends State<CategoryAlbumsPage> {
                   ChoiceChip(
                     label: Text(title),
                     selected: _sort == sort,
+                    showCheckmark: false,
+                    color: const WidgetStatePropertyAll(Colors.transparent),
+                    side: BorderSide.none,
+                    labelStyle: TextStyle(
+                      color: _sort == sort
+                          ? Theme.of(context).colorScheme.primary
+                          : Theme.of(context).colorScheme.onSurfaceVariant,
+                    ),
                     materialTapTargetSize: MaterialTapTargetSize.padded,
                     onSelected: (_) {
                       AppLog.instance.trace(

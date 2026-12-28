@@ -9,6 +9,7 @@ import 'package:archive/archive.dart';
 import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 
+import '../models/download_preferences.dart';
 import '../api/xmly_client.dart';
 import '../models/xmly_models.dart';
 import '../models/download_task.dart';
@@ -252,8 +253,12 @@ class ConfigArchive {
         payload[file.name] = decoded;
       }
       _validate(payload, names);
+    } on ConfigArchiveException {
+      rethrow;
     } catch (_) {
-      throw const ConfigArchiveException('备份无效、已损坏，或超过 64 MiB；仅支持 XMPlus 备份');
+      throw const ConfigArchiveException(
+        '备份无效、已损坏，或超过 64 MiB；仅支持 XMGO / XMPlus 备份',
+      );
     }
     // No mutation, SMS, claim or report: candidate verification is config only.
     final account = payload['account.json'] as Map?;
@@ -405,6 +410,8 @@ class ConfigArchive {
     }
     final queue =
         (account?['queue'] ?? library?['queue']) as Map<String, dynamic>?;
+    final incoming = payload['setting.json'];
+    if (incoming != null) _validateSettings(_map(incoming));
     await accounts.restoreArchive(
       settings: payload['setting.json'] as Map<String, dynamic>?,
       library: library?['library'] as Map<String, dynamic>?,
@@ -550,6 +557,7 @@ class ConfigArchive {
       for (final item in value['downloads'] as List) {
         final task = _map(item);
         final parsed = DownloadTask.fromJson(task);
+        _validateSettings(parsed.settings);
         if (tasks.containsKey(parsed.id) ||
             !p.isAbsolute(parsed.rootDirectory)) {
           throw const FormatException();
@@ -778,6 +786,11 @@ class ConfigArchive {
       PlaybackSettings.parse(_map(raw));
     }
 
+    if (settings.containsKey('download') &&
+        DownloadPreferences.invalidKeys(_map(settings['download']))
+            .isNotEmpty) {
+      throw const ConfigArchiveException('备份中的下载设置格式或取值无效，未更改本机资料');
+    }
     playback(settings['playback']);
     if (settings.containsKey('albumOverrides')) {
       for (final value in _map(settings['albumOverrides']).values) {

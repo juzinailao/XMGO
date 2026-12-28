@@ -53,9 +53,7 @@ class XmGlassNavigationBar extends StatelessWidget {
                             vertical: 4,
                           ),
                           shape: const StadiumBorder(),
-                          backgroundColor: vertical && selectedIndex == index
-                              ? colors.primary.withValues(alpha: .11)
-                              : Colors.transparent,
+                          backgroundColor: Colors.transparent,
                           foregroundColor: selectedIndex == index
                               ? colors.primary
                               : palette.inactive,

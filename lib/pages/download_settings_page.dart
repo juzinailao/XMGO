@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 
+import '../models/download_preferences.dart';
 import '../common/widgets/glass_menu.dart';
 
 import '../common/widgets/app_header.dart';
@@ -49,8 +50,8 @@ class _DownloadSettingsPageState extends State<DownloadSettingsPage>
     );
 
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     if (Platform.isAndroid) {
-      WidgetsBinding.instance.addObserver(this);
       _readBatteryStatus();
     }
   }
@@ -72,7 +73,8 @@ class _DownloadSettingsPageState extends State<DownloadSettingsPage>
     );
 
     if (state != AppLifecycleState.resumed) unawaited(_flushText());
-    if (state == AppLifecycleState.resumed) _readBatteryStatus();
+    if (Platform.isAndroid && state == AppLifecycleState.resumed)
+      _readBatteryStatus();
   }
 
   Future<void> _readBatteryStatus() {
@@ -173,7 +175,7 @@ class _DownloadSettingsPageState extends State<DownloadSettingsPage>
 
     _disposing = true;
     unawaited(_flushText());
-    if (Platform.isAndroid) WidgetsBinding.instance.removeObserver(this);
+    WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
 
@@ -302,43 +304,6 @@ class _DownloadSettingsPageState extends State<DownloadSettingsPage>
           });
       }
     });
-  }
-
-  static String? _filenameError(String? text) {
-    AppLog.instance.trace(
-      "lib/pages/download_settings_page.dart::_DownloadSettingsPageState._filenameError",
-    );
-
-    final value = text ?? '';
-    if (value.contains('/') ||
-        value.contains(r'\') ||
-        value == '.' ||
-        value == '..') {
-      return '文件名不能包含目录路径，请使用“按专辑建立文件夹”';
-    }
-    final tokens = RegExp(r'\{([^{}]+)\}').allMatches(value).map((match) {
-      AppLog.instance.trace(
-        "lib/pages/download_settings_page.dart::_DownloadSettingsPageState._filenameError.closure#1",
-      );
-      return match[1]!;
-    });
-    if (value.trim().isEmpty ||
-        tokens.any((token) {
-          AppLog.instance.trace(
-            "lib/pages/download_settings_page.dart::_DownloadSettingsPageState._filenameError.closure#2",
-          );
-          return !const {
-            'index',
-            'title',
-            'trackId',
-            'album',
-            'albumId',
-          }.contains(token);
-        }) ||
-        value.replaceAll(RegExp(r'\{[^{}]+\}'), '').contains(RegExp(r'[{}]'))) {
-      return '文件名格式包含无效变量，尚未保存';
-    }
-    return null;
   }
 
   Future<void> _clearUrlCache() {
@@ -585,14 +550,16 @@ class _DownloadSettingsPageState extends State<DownloadSettingsPage>
                     '{index} - {title} [{trackId}]',
                 decoration: const InputDecoration(errorMaxLines: 3),
                 autovalidateMode: AutovalidateMode.onUserInteraction,
-                validator: _filenameError,
+                validator: DownloadPreferences.filenameError,
                 onChanged: (value) {
                   AppLog.instance.trace(
                     "lib/pages/download_settings_page.dart::_DownloadSettingsPageState.build.closure#3",
                   );
                   _editText(
                     'filenamePattern',
-                    _filenameError(value) == null ? value : null,
+                    DownloadPreferences.filenameError(value) == null
+                        ? value
+                        : null,
                   );
                 },
                 onTapOutside: (_) {
@@ -608,7 +575,7 @@ class _DownloadSettingsPageState extends State<DownloadSettingsPage>
                     "lib/pages/download_settings_page.dart::_DownloadSettingsPageState.build.closure#5",
                   );
 
-                  if (_filenameError(value) == null) {
+                  if (DownloadPreferences.filenameError(value) == null) {
                     _set('filenamePattern', value);
                   }
                 },

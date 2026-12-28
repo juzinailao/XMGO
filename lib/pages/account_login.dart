@@ -19,6 +19,33 @@ Future<bool> openAccountLogin(
       false;
 }
 
+Future<void> _commitLogin(
+  BuildContext context,
+  AccountService accounts,
+  Credentials candidate,
+  bool primary,
+  String? identity,
+  VoidCallback success,
+) async {
+  final separate = identity == null && accounts.needsSeparateLogin(candidate);
+  if (separate &&
+      (!await _confirm(
+            context,
+            '单独添加新登录？',
+            '同一账号有待恢复记录，设备标识不同。单独添加会保留原记录、队列和听时账本，不会合并或转移。要恢复原记录，请取消并选择「恢复登录」。',
+            action: '单独添加',
+          ) ||
+          !context.mounted))
+    return;
+  await accounts.commit(
+    candidate,
+    makePrimary: primary,
+    recoveryIdentity: identity,
+    separateLoginConfirmed: separate,
+  );
+  if (context.mounted) success();
+}
+
 class _LoginPage extends StatefulWidget {
   const _LoginPage({
     required this.accounts,
@@ -34,6 +61,8 @@ class _LoginPage extends StatefulWidget {
 
 class _LoginPageState extends State<_LoginPage> {
   bool _cookie = false, _busy = false;
+  String? _verifiedDevice;
+  bool _wrongDevice = false, _showDevice = false;
   void _lock(bool value) {
     if (mounted) setState(() => _busy = value);
   }
@@ -49,10 +78,10 @@ class _LoginPageState extends State<_LoginPage> {
     final colors = Theme.of(context).colorScheme;
     final identity = widget.recoveryIdentity;
     final recovery = identity != null;
-    // A missing key must still use the original recovery flow. For a mounted
-    // account, SMS renewal must verify the same user and installation.
-    final cookieOnly =
-        identity != null && !widget.accounts.accountIds.contains(identity);
+    final recoveryDevice = identity == null
+        ? null
+        : widget.accounts.recoveryDevice(identity) ?? _verifiedDevice;
+    final cookieOnly = identity != null && recoveryDevice == null;
     final showCookie = cookieOnly || _cookie;
     final hasAccounts =
         widget.accounts.accountIds.isNotEmpty ||
@@ -64,7 +93,7 @@ class _LoginPageState extends State<_LoginPage> {
         child: Semantics(
           selected: selected,
           child: Material(
-            color: selected ? colors.surfaceBright : Colors.transparent,
+            color: Colors.transparent,
             borderRadius: BorderRadius.circular(18),
             elevation: 0,
             child: InkWell(
@@ -168,11 +197,48 @@ class _LoginPageState extends State<_LoginPage> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
+                    if (cookieOnly) ...[
+                      const _Note(
+                        '未能核对原设备。请用原 Cookie 恢复，或输入原设备 ID 开启短信恢复。若没有原信息，可返回添加新登录，原记录不会合并。',
+                      ),
+                      if (!_showDevice)
+                        TextButton(
+                          onPressed: _busy
+                              ? null
+                              : () => setState(() => _showDevice = true),
+                          child: const Text('用原设备 ID 恢复短信登录'),
+                        )
+                      else
+                        TextField(
+                          key: const ValueKey('recoveryDevice'),
+                          textInputAction: TextInputAction.done,
+                          autofocus: true,
+                          autocorrect: false,
+                          enableSuggestions: false,
+                          obscureText: true,
+                          decoration: InputDecoration(
+                            labelText: '输入原设备 ID 后点完成',
+                            errorText: _wrongDevice ? '与原账号不匹配' : null,
+                          ),
+                          onSubmitted: (value) {
+                            if (_busy) return;
+                            final valid = widget.accounts.matchesOriginalDevice(
+                              identity,
+                              value.trim(),
+                            );
+                            setState(() {
+                              _wrongDevice = !valid;
+                              if (valid) _verifiedDevice = value.trim();
+                            });
+                          },
+                        ),
+                    ] else if (recovery)
+                      const _Note('已核对原设备，请使用原账号登录。恢复后保留原账号资料和听时账本。'),
                     if (!cookieOnly)
                       Container(
                         padding: const EdgeInsets.all(3),
                         decoration: BoxDecoration(
-                          color: colors.onSurface.withValues(alpha: .06),
+                          color: Colors.transparent,
                           borderRadius: BorderRadius.circular(20),
                         ),
                         child: Row(
@@ -201,6 +267,7 @@ class _LoginPageState extends State<_LoginPage> {
                                   dataDirectory:
                                       widget.accounts.storage.directory,
                                   login: widget.accounts.smsLogin,
+                                  recoveryDevice: recoveryDevice,
                                   recoveryIdentity: identity,
                                   onSuccess: widget.onSuccess,
                                   lock: _lock,
@@ -298,12 +365,15 @@ class _CookieFormState extends State<_CookieForm> {
       });
       try {
         final candidate = Credentials.parse(_cookie.text);
-        await widget.accounts.commit(
+        if (!mounted) return;
+        await _commitLogin(
+          context,
+          widget.accounts,
           candidate,
-          makePrimary: _primary,
-          recoveryIdentity: widget.recoveryIdentity,
+          _primary,
+          widget.recoveryIdentity,
+          widget.onSuccess,
         );
-        if (mounted) widget.onSuccess();
       } catch (error, stack) {
         _recordAccountError(error, stack);
         if (mounted)
@@ -394,6 +464,7 @@ class _SmsForm extends StatefulWidget {
   const _SmsForm({
     required this.accounts,
     required this.login,
+    required this.recoveryDevice,
     required this.recoveryIdentity,
     required this.dataDirectory,
     required this.onSuccess,
@@ -402,6 +473,7 @@ class _SmsForm extends StatefulWidget {
   });
   final AccountService accounts;
   final XmlyLogin login;
+  final String? recoveryDevice;
   final String? recoveryIdentity;
   final String dataDirectory;
   final VoidCallback onSuccess;
@@ -494,10 +566,10 @@ class _SmsFormState extends State<_SmsForm> {
         _challenge = null;
         _code.clear();
         final identity = widget.recoveryIdentity;
-        final device = identity == null
-            ? ''
-            : widget.accounts.clientFor(identity).credentials?.deviceId;
-        if (device == null) {
+        final device = identity == null ? '' : widget.recoveryDevice;
+        if (device == null ||
+            (identity != null &&
+                !widget.accounts.matchesOriginalDevice(identity, device))) {
           throw const AccountException('credential_missing', '请恢复原账号登录');
         }
         final response = await _login.sendSms(
@@ -548,13 +620,15 @@ class _SmsFormState extends State<_SmsForm> {
         setState(() {
           _committing = true;
         });
-        await widget.accounts.commit(
+        if (!mounted) return;
+        await _commitLogin(
+          context,
+          widget.accounts,
           candidate,
-          makePrimary: _primary,
-          recoveryIdentity: widget.recoveryIdentity,
+          _primary,
+          widget.recoveryIdentity,
+          widget.onSuccess,
         );
-        _candidate = null;
-        if (mounted) widget.onSuccess();
       } catch (error, stack) {
         _recordAccountError(error, stack);
         if (mounted)

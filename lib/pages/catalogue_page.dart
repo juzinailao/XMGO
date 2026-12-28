@@ -701,7 +701,7 @@ class _DiscoveryPageState extends State<DiscoveryPage>
     super.dispose();
   }
 
-  Widget _header(double padding) {
+  Widget _header(double padding, bool compact) {
     AppLog.instance.trace(
       "lib/pages/catalogue_page.dart::_DiscoveryPageState._header",
     );
@@ -712,12 +712,20 @@ class _DiscoveryPageState extends State<DiscoveryPage>
       borderSide: BorderSide.none,
     );
     return Padding(
-      padding: EdgeInsets.fromLTRB(padding, 12, padding, 8),
+      padding: EdgeInsets.fromLTRB(
+        padding,
+        compact ? 4 : 12,
+        padding,
+        compact ? 4 : 8,
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          PageHeading('搜索', leading: widget.accountEntry),
-          const SizedBox(height: 12),
+          if (!compact) ...[
+            PageHeading('搜索', leading: widget.accountEntry),
+            const SizedBox(height: 12),
+          ],
+
           ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 620),
             child: XmGlassSurface(
@@ -787,22 +795,24 @@ class _DiscoveryPageState extends State<DiscoveryPage>
             ),
           ),
           const SizedBox(height: 8),
-          TabBar(
-            key: const ValueKey('searchCategoryTabs'),
-            controller: _tabs,
-            isScrollable: true,
-            tabAlignment: TabAlignment.start,
-            labelPadding: const EdgeInsets.symmetric(horizontal: 16),
-            onTap: _selectKind,
-            tabs: [
-              for (var i = 0; i < _labels.length; i++)
-                Tab(key: ValueKey('searchTab-${_kinds[i]}'), text: _labels[i]),
-            ],
-          ),
+          if (!compact) _categories(),
         ],
       ),
     );
   }
+
+  Widget _categories() => TabBar(
+    key: const ValueKey('searchCategoryTabs'),
+    controller: _tabs,
+    isScrollable: true,
+    tabAlignment: TabAlignment.start,
+    labelPadding: const EdgeInsets.symmetric(horizontal: 16),
+    onTap: _selectKind,
+    tabs: [
+      for (var i = 0; i < _labels.length; i++)
+        Tab(key: ValueKey('searchTab-${_kinds[i]}'), text: _labels[i]),
+    ],
+  );
 
   Widget _section(String title, String kind, int count, int visible) {
     AppLog.instance.trace(
@@ -1099,11 +1109,12 @@ class _DiscoveryPageState extends State<DiscoveryPage>
                 : ((width + gap) / (220 * scale.clamp(1, 1.4) + gap))
                       .floor()
                       .clamp(2, 5);
+            final compact = constraints.maxHeight < 240 * scale.clamp(1, 2);
             final cardWidth = (width - gap * (columns - 1)) / columns;
             return Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                _header(padding),
+                _header(padding, compact),
                 SizedBox(
                   height: 2,
                   child: _loading
@@ -1120,6 +1131,15 @@ class _DiscoveryPageState extends State<DiscoveryPage>
                       keyboardDismissBehavior:
                           ScrollViewKeyboardDismissBehavior.onDrag,
                       slivers: [
+                        if (compact)
+                          SliverToBoxAdapter(
+                            child: Padding(
+                              padding: EdgeInsets.symmetric(
+                                horizontal: padding,
+                              ),
+                              child: _categories(),
+                            ),
+                          ),
                         if (showingHotWords)
                           SliverToBoxAdapter(
                             child: Padding(

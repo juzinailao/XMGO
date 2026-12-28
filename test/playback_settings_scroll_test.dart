@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xmgo/common/theme.dart';
+import 'package:xmgo/pages/backup_page.dart';
 import 'package:xmgo/pages/download_settings_page.dart';
 import 'package:xmgo/pages/playback_settings_page.dart';
 import 'package:xmgo/services/app_runtime.dart';
@@ -39,12 +40,68 @@ class _Runtime extends ChangeNotifier implements AppRuntime {
   @override
   final player = _Player();
   @override
+  bool restoreNeedsReload = false;
+  int reloads = 0;
+  @override
+  Future<void> reloadAfterRestore() async {
+    reloads++;
+    restoreNeedsReload = false;
+    notifyListeners();
+  }
+
+  @override
   void changed() => notifyListeners();
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
 void main() {
+  testWidgets(
+    'restore failure offers a working retry and blocks a second import',
+    (tester) async {
+      final runtime = _Runtime()..restoreNeedsReload = true;
+      addTearDown(runtime.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(body: BackupPage(runtime: runtime)),
+        ),
+      );
+      expect(find.textContaining('不含登录凭据和音频文件'), findsOneWidget);
+      expect(
+        tester.widget<ListTile>(find.widgetWithText(ListTile, '恢复备份')).enabled,
+        isFalse,
+      );
+      await tester.tap(find.text('重试加载'));
+      await tester.pumpAndSettle();
+      expect(runtime.reloads, 1);
+      expect(find.text('重试加载'), findsNothing);
+      expect(
+        tester.widget<ListTile>(find.widgetWithText(ListTile, '恢复备份')).enabled,
+        isTrue,
+      );
+    },
+  );
+  testWidgets('inactive flushes download preferences before debounce', (
+    tester,
+  ) async {
+    final runtime = _Runtime();
+    runtime.storage.saved.complete();
+    addTearDown(runtime.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(body: DownloadSettingsPage(runtime: runtime)),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const ValueKey('parallelism')), '6');
+    await tester.pump(const Duration(milliseconds: 50));
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await tester.idle();
+    final saved = runtime.storage.state['settings']['download']?['parallelism'];
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(saved, 6);
+  });
   for (final data in {
     'parallelism': '5',
     'retryLimit': '93',

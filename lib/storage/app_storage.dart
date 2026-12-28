@@ -1,10 +1,12 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:path/path.dart' as p;
 import 'package:synchronized/synchronized.dart';
 import 'package:uuid/uuid.dart';
 
+import '../models/download_preferences.dart';
 import '../services/app_log.dart';
 
 class StorageException implements Exception {
@@ -163,15 +165,27 @@ class AppStorage {
           }
         }
         final storage = AppStorage._(canonical, lock, _freezeMap(state));
-        if ((storage.state['settings'] as Map).containsKey(
-          'showRequestFailureBanner',
-        )) {
+        final settings = storage.state['settings'] as Map;
+        final download = settings['download'];
+        final invalid = download is Map
+            ? DownloadPreferences.invalidKeys(download)
+            : <String>{};
+        final brokenGroup =
+            settings.containsKey('download') && download is! Map;
+        if (settings.containsKey('showRequestFailureBanner') ||
+            brokenGroup ||
+            invalid.isNotEmpty) {
           await storage.transaction((next) {
             AppLog.instance.trace(
               "lib/storage/app_storage.dart::AppStorage.open.closure#1.closure#1",
             );
 
-            (next['settings'] as Map).remove('showRequestFailureBanner');
+            final preferences = next['settings'] as Map;
+            preferences.remove('showRequestFailureBanner');
+            if (brokenGroup) preferences.remove('download');
+            for (final key in invalid) {
+              (preferences['download'] as Map).remove(key);
+            }
           });
         }
         AppLog.instance.write(AppLogLevel.info, 'storage', 'Profile opened');
@@ -206,7 +220,54 @@ class AppStorage {
     });
   }
 
-  Future<void> transaction(void Function(Map<String, dynamic>) update) {
+  Future<void> transaction(void Function(Map<String, dynamic>) update) =>
+      _transaction(update);
+
+  /// Only the selected library's top-level entries can be replaced. All
+  /// nested values remain immutable until ListeningHistory copies its indexes.
+  Future<void> updateProgress(
+    String owner,
+    void Function(Map<String, dynamic>) update,
+  ) => _transaction(update, progressOwner: owner);
+
+  static bool _large(Map<String, dynamic> state) {
+    if (state['library'] is! Map || state['downloads'] is! List) return false;
+    if ((state['downloads'] as List).length >= 200) return true;
+    var count = 0;
+    for (final item in (state['library'] as Map).values) {
+      if (item is! Map) continue;
+      for (final key in ['playbackProgress', 'listeningHistory']) {
+        final entries = item[key];
+        if (entries is Map) count += entries.length;
+      }
+      if (count >= 500) return true;
+    }
+    return false;
+  }
+
+  static (List<int>, Map<String, dynamic>) _prepare(
+    Map<String, dynamic> value,
+  ) {
+    _validate(value);
+    final bytes = utf8.encode(jsonEncode(value));
+    if (bytes.length > maxStateBytes) {
+      throw const StorageException('too_large', '资料超过大小限制，未保存更改');
+    }
+    return (bytes, _freezeMap(value));
+  }
+
+  // Keep storage handles, locks and the caller's update closure out of the worker.
+  static Future<(List<int>, Map<String, dynamic>)> _prepareAsync(
+    Map<String, dynamic> value,
+  ) => Isolate.run(() => _prepare(value));
+
+  static Future<Map<String, dynamic>> _copyAsync(Map<String, dynamic> value) =>
+      Isolate.run(() => jsonDecode(jsonEncode(value)) as Map<String, dynamic>);
+
+  Future<void> _transaction(
+    void Function(Map<String, dynamic>) update, {
+    String? progressOwner,
+  }) {
     AppLog.instance.trace(
       "lib/storage/app_storage.dart::AppStorage.transaction",
     );
@@ -239,12 +300,28 @@ class AppStorage {
           );
           throw error;
         }
-        final next = jsonDecode(jsonEncode(_state)) as Map<String, dynamic>;
-        update(next);
+        final large = _large(_state);
+        final Map<String, dynamic> next;
+        if (progressOwner == null) {
+          next = large
+              ? await _copyAsync(_state)
+              : jsonDecode(jsonEncode(_state)) as Map<String, dynamic>;
+          update(next);
+        } else {
+          final libraries = Map<String, dynamic>.from(_state['library'] as Map);
+          final current = Map<String, dynamic>.from(
+            libraries[progressOwner] as Map? ?? {},
+          );
+          libraries[progressOwner] = current;
+          next = {..._state, 'library': libraries};
+          update(current);
+        }
         final List<int> bytes;
+        final Map<String, dynamic> snapshot;
         try {
-          _validate(next);
-          bytes = utf8.encode(jsonEncode(next));
+          (bytes, snapshot) = large || _large(next)
+              ? await _prepareAsync(next)
+              : _prepare(next);
         } catch (error, stack) {
           if (!(error is StorageException && error.code == 'secret_in_state')) {
             AppLog.instance.write(
@@ -265,9 +342,6 @@ class AppStorage {
             );
           }
           rethrow;
-        }
-        if (bytes.length > maxStateBytes) {
-          throw const StorageException('too_large', '资料超过大小限制，未保存更改');
         }
         final temporary = File(
           p.join(directory, 'state.${const Uuid().v4()}.tmp'),
@@ -297,7 +371,7 @@ class AppStorage {
             }
           }
           await _replaceFile(temporary.path, p.join(directory, 'state.json'));
-          _state = _freezeMap(next);
+          _state = snapshot;
         } on StorageException {
           rethrow;
         } catch (error, stack) {
@@ -444,7 +518,8 @@ class AppStorage {
     inspect(value);
     // Accept legacy libraries, but never retain their local favorites.
     for (final library in (value['library'] as Map).values) {
-      if (library is Map) library.remove('favorites');
+      if (library is Map && library.containsKey('favorites'))
+        library.remove('favorites');
     }
     // Keep the cloud-report outbox, not the legacy local history/read model.
     final progress = value.putIfAbsent('officialProgress', () {

@@ -13,6 +13,7 @@ import 'account_service.dart';
 import 'app_log.dart';
 import 'usage_ledger.dart';
 import 'download_paths.dart';
+import 'download_relocation.dart';
 import 'media_processor.dart';
 import 'file_paths.dart';
 import 'http_log_operation.dart';
@@ -307,6 +308,7 @@ class DownloadAlbumJob {
 
 class DownloadService {
   DownloadService({
+    this.currentDownloadRoot,
     required this.storage,
     required this.accounts,
     required this.ledger,
@@ -320,6 +322,8 @@ class DownloadService {
     );
   }
 
+  final Future<String> Function()? currentDownloadRoot;
+  String? _appRoot;
   final AppStorage storage;
   final AccountService accounts;
   final UsageLedger ledger;
@@ -387,8 +391,22 @@ class DownloadService {
       if (_loaded) return;
       if (_closed) throw const XmlyException('closed', '下载服务已关闭');
       final restored = <String, DownloadTask>{};
+      final tasks = storage.state['downloads'] as List;
       try {
-        for (final value in storage.state['downloads'] as List) {
+        _appRoot = await currentDownloadRoot?.call();
+      } catch (_) {
+        // A temporary path-provider failure must not block startup or turn
+        // completed downloads into missing files. Retry on the next load.
+        _appRoot = null;
+        AppLog.instance.write(
+          AppLogLevel.warning,
+          'download',
+          'Deferring app directory verification',
+        );
+      }
+      final relocation = DownloadRelocation(_appRoot, tasks);
+      try {
+        for (final value in tasks) {
           var item = DownloadTask.fromJson(
             Map<String, dynamic>.from(value as Map),
           );
@@ -396,6 +414,7 @@ class DownloadService {
               restored.containsKey(item.id)) {
             throw const FormatException();
           }
+          item = await relocation.resolve(item, value);
           item = item.copyWith(
             rootDirectory: absoluteFilePath(item.rootDirectory),
           );
@@ -409,7 +428,9 @@ class DownloadService {
                   item.state == DownloadState.processing,
             );
           }
-          if (item.state == DownloadState.completed &&
+          final deferCheck = currentDownloadRoot != null && _appRoot == null;
+          if (!deferCheck &&
+              item.state == DownloadState.completed &&
               !await _outputExists(item)) {
             item = _missingOutput(item);
           }
@@ -417,7 +438,7 @@ class DownloadService {
         }
         for (final value
             in storage.state['downloadAlbums'] as List? ?? const []) {
-          final job = DownloadAlbumJob.fromJson(value as Map);
+          final job = DownloadAlbumJob.fromJson(relocation.album(value as Map));
           if (job.state == 'completed') {
             _finishAlbum(job, restored);
           } else if (job.state != 'cancelled') {
@@ -3428,11 +3449,31 @@ class DownloadService {
           "lib/services/download_service.dart::DownloadService._save.closure#1.closure#1",
         );
 
+        // Preserve the previous binding when a move could not be verified.
+        final previous = <String, Map>{
+          if (currentDownloadRoot != null)
+            for (final record in (state['downloads'] as List).whereType<Map>())
+              if (record['id'] is String && record['appRelativePath'] is String)
+                record['id'] as String: record,
+        };
         state['downloads'] = values.values.map((item) {
           AppLog.instance.trace(
             "lib/services/download_service.dart::DownloadService._save.closure#1.closure#1.closure#1",
           );
-          return item.toJson();
+          final old = previous[item.id];
+          final relative = DownloadRelocation.relative(
+            item.rootDirectory,
+            item.finalPath,
+          );
+          return {
+            ...item.toJson(),
+            if (_appRoot == item.rootDirectory && relative != null)
+              'appRelativePath': relative
+            else if (old != null &&
+                old['rootDirectory'] == item.rootDirectory &&
+                old['finalPath'] == item.finalPath)
+              'appRelativePath': old['appRelativePath'],
+          };
         }).toList();
         state['downloadAlbums'] = _albums.values.map((job) {
           AppLog.instance.trace(

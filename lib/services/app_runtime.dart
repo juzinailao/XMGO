@@ -34,6 +34,7 @@ class AppRuntime extends ChangeNotifier {
     accounts = AccountService(
       storage: storage,
       secrets: secrets,
+      deviceStore: Platform.isIOS ? secrets : null,
       quiesce: quiesce,
       settle: settle,
       quiesceForRestore: _quiesceForRestore,
@@ -53,6 +54,7 @@ class AppRuntime extends ChangeNotifier {
     });
     pipeline = MediaPipeline(accounts: accounts, anonymous: anonymous);
     downloads = DownloadService(
+      currentDownloadRoot: Platform.isIOS ? _appDownloadPath : null,
       storage: storage,
       accounts: accounts,
       ledger: ledger,
@@ -518,13 +520,15 @@ class AppRuntime extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<String> _appDownloadPath() async =>
+      p.join((await getApplicationDocumentsDirectory()).path, 'XMGO');
+
   Future<String> downloadRoot() async {
     AppLog.instance.trace(
       "lib/services/app_runtime.dart::AppRuntime.downloadRoot",
     );
 
-    final parent = await getApplicationDocumentsDirectory();
-    final directory = await Directory(p.join(parent.path, 'XMGO'))
+    final directory = await Directory(await _appDownloadPath())
         .create(recursive: true);
     return directory.path;
   }
